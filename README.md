@@ -1,8 +1,10 @@
 # Mahlkönig E64 WS for Home Assistant
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://hacs.xyz)
-[![Validate](https://img.shields.io/github/actions/workflow/status/ressl/mahlkoenig-e64-ws/validate.yml?branch=main&style=for-the-badge&label=Validate)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ressl&repository=mahlkoenig-e64-ws&category=integration)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.12%2B-18BCF2.svg)](https://www.home-assistant.io/)
+[![Validate](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml/badge.svg)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 
 Vollständige Home Assistant Custom Integration (HACS) + gebündelte Zero-Dependency Lovelace Cards + Dashboards + Blueprints für die **Mahlkönig E64 WS** Espressomühle — unterstützt **alle drei offiziellen Stock-Firmware-Wege** frei kombinierbar in einer Integration:
 
@@ -23,11 +25,15 @@ Vollständige Home Assistant Custom Integration (HACS) + gebündelte Zero-Depend
 
 ## Installation über HACS
 
-1. In Home Assistant öffnen: **HACS → ⋮ → Benutzerdefinierte Repositories**
-2. Repository hinzufügen: `https://github.com/ressl/mahlkoenig-e64-ws`, Kategorie **Integration**
-3. **Mahlkönig E64 WS** installieren und Home Assistant neu starten
-4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Mahlkönig E64 WS**
-5. Gewünschte Verbindungswege anhaken (1, 2 oder alle 3!) und dem Assistenten folgen.
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ressl&repository=mahlkoenig-e64-ws&category=integration)
+
+1. Klicke auf den **Open in HACS**-Button oben (oder manuell: **HACS → ⋮ → Benutzerdefinierte Repositories** → `https://github.com/ressl/mahlkoenig-e64-ws`, Kategorie **Integration**).
+2. **Mahlkönig E64 WS** herunterladen und Home Assistant neu starten.
+3. Integration einrichten (Button unten oder **Einstellungen → Geräte & Dienste → Integration hinzufügen → Mahlkönig E64 WS**):
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mahlkoenig_e64_ws)
+
+4. Gewünschte Verbindungswege anhaken (1, 2 oder alle 3!) und dem Assistenten folgen.
 
 ---
 

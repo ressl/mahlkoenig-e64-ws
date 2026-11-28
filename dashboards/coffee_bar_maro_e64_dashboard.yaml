@@ -17,11 +17,11 @@ views:
             limit: 10
       - type: grid
         cards:
-          - type: custom:maro-shot-curve-card
+          - type: custom:maro-shot-card
             title: MARO Model 1 — Letzter Shot
-          - type: custom:maro-analytics-card
-            title: MARO Shot-Analyse & Mahlgrad-Feedback
-          - type: custom:maro-rankings-card
-            title: Top Kaffees & Profile
+          - type: custom:maro-stats-card
+            title: MARO Statistiken & Top Kaffees
+          - type: custom:maro-maintenance-card
+            title: MARO Pflege & Zähler
           - type: custom:mahlkoenig-e64-ws-recipes-card
             title: Mahlkönig Sync Rezepte
