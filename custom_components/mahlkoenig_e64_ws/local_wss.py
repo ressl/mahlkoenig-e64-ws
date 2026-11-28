@@ -232,7 +232,9 @@ class E64WsLocalWssClient:
                 redact_secret(f"Local WSS connection failed for {self.host}:{self.wss_port}: {err}", token)
             ) from None
 
-    async def async_fetch_snapshot(self, *, include_config: bool = False) -> LocalWssSnapshot:
+    async def async_fetch_snapshot(
+        self, *, include_config: bool = False, retry_auth: bool = True
+    ) -> LocalWssSnapshot:
         """Fetch live driver state (+ machine info / optional config) over a single WSS session."""
         token = await self._async_ensure_token()
         url = f"wss://{self.host}:{self.wss_port}/?token={token}"
@@ -287,6 +289,10 @@ class E64WsLocalWssClient:
                                 # Already got live driver state; secondary command closed socket
                                 return snapshot
                             self._token = None
+                            if retry_auth:
+                                return await self.async_fetch_snapshot(
+                                    include_config=include_config, retry_auth=False
+                                )
                             raise LocalWssAuthError(
                                 f"Grinder closed WSS session (code={ws.close_code})"
                             )
