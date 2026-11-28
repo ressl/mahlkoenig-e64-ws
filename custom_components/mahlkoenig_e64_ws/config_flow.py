@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -54,13 +55,15 @@ from .const import (
     LOCAL_DEFAULT_ROLE,
     LOCAL_WSS_DEFAULT_PORT,
 )
-from .local_wss import E64WsLocalWssClient, LocalWssAuthError, LocalWssError
+from .local_wss import E64WsLocalWssClient, LocalWssAuthError, LocalWssError, sanitize_local_host
 from .sync_api import (
     MahlkoenigApiError,
     MahlkoenigAuthError,
     MahlkoenigSyncApiClient,
     SyncDiscoveryResult,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -303,14 +306,21 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Configure direct LAN HTTPS/WSS telemetry using the grinder's Owner password."""
         errors: dict[str, str] = {}
+        error_detail = ""
+        prev_host = ""
+        prev_port = LOCAL_WSS_DEFAULT_PORT
+        prev_role = LOCAL_DEFAULT_ROLE
+        prev_verify = False
+
         if user_input is not None:
-            host = str(user_input[CONF_LOCAL_HOST]).strip()
+            host = sanitize_local_host(str(user_input[CONF_LOCAL_HOST]))
             port = int(user_input[CONF_LOCAL_WSS_PORT])
             role = str(user_input.get(CONF_LOCAL_ROLE) or LOCAL_DEFAULT_ROLE).strip()
             password = str(user_input[CONF_LOCAL_PASSWORD])
             verify_ssl = bool(user_input.get(CONF_LOCAL_VERIFY_SSL, False))
+            prev_host, prev_port, prev_role, prev_verify = host, port, role, verify_ssl
 
-            session = async_get_clientsession(self.hass)
+            session = async_get_clientsession(self.hass, verify_ssl=verify_ssl)
             client = E64WsLocalWssClient(
                 session,
                 host,
@@ -321,10 +331,14 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             try:
                 snap = await client.async_fetch_snapshot()
-            except LocalWssAuthError:
+            except LocalWssAuthError as err:
+                _LOGGER.warning("E64 WS local auth failed for %s:%s: %s", host, port, err)
                 errors["base"] = "invalid_local_auth"
-            except LocalWssError:
+                error_detail = str(err)
+            except LocalWssError as err:
+                _LOGGER.warning("E64 WS local connection failed for %s:%s: %s", host, port, err)
                 errors["base"] = "cannot_connect_local"
+                error_detail = str(err)
             else:
                 self._data.update(
                     {
@@ -346,16 +360,23 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Required(CONF_LOCAL_HOST): str,
-                vol.Required(CONF_LOCAL_WSS_PORT, default=LOCAL_WSS_DEFAULT_PORT): vol.All(
+                vol.Required(CONF_LOCAL_HOST, default=prev_host): str,
+                vol.Required(CONF_LOCAL_WSS_PORT, default=prev_port): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=65535)
                 ),
-                vol.Required(CONF_LOCAL_ROLE, default=LOCAL_DEFAULT_ROLE): str,
+                vol.Required(CONF_LOCAL_ROLE, default=prev_role): str,
                 vol.Required(CONF_LOCAL_PASSWORD): str,
-                vol.Required(CONF_LOCAL_VERIFY_SSL, default=False): bool,
+                vol.Required(CONF_LOCAL_VERIFY_SSL, default=prev_verify): bool,
             }
         )
-        return self.async_show_form(step_id="local_wss", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="local_wss",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "error_detail": f"\n\nDetails: {error_detail}" if error_detail else ""
+            },
+        )
 
     async def _async_finish_entry(self) -> ConfigFlowResult:
         """Assign unique ID and create the ConfigEntry."""

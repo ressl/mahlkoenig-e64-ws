@@ -66,6 +66,17 @@ class LocalWssSnapshot:
     last_error: str | None = None
 
 
+def sanitize_local_host(raw_host: str) -> str:
+    """Strip accidental URL schemes, paths, or whitespace from a grinder host/IP."""
+    host = raw_host.strip()
+    for prefix in ("https://", "http://", "wss://", "ws://"):
+        if host.lower().startswith(prefix):
+            host = host[len(prefix) :]
+            break
+    host = host.split("/", 1)[0].strip()
+    return host
+
+
 class E64WsLocalWssClient:
     """Async client for local read-only HTTPS/WSS telemetry on stock E64 WS."""
 
@@ -78,10 +89,10 @@ class E64WsLocalWssClient:
         role: str = LOCAL_DEFAULT_ROLE,
         wss_port: int = LOCAL_WSS_DEFAULT_PORT,
         verify_ssl: bool = False,
-        timeout_s: float = 10.0,
+        timeout_s: float = 15.0,
     ) -> None:
         self._session = session
-        self.host = host.strip()
+        self.host = sanitize_local_host(host)
         self._password = password
         self.role = role.strip() or LOCAL_DEFAULT_ROLE
         self.wss_port = int(wss_port)
@@ -94,6 +105,9 @@ class E64WsLocalWssClient:
 
     def _ssl_param(self) -> ssl.SSLContext | bool:
         return bool(self.verify_ssl)
+
+    def _ws_timeout(self) -> aiohttp.ClientWSTimeout:
+        return aiohttp.ClientWSTimeout(ws_close=self._timeout_s)
 
     def _next_msg_id(self) -> int:
         mid = self._msg_id
@@ -173,8 +187,9 @@ class E64WsLocalWssClient:
             async with self._session.ws_connect(
                 url,
                 ssl=self._ssl_param(),
-                timeout=self._timeout_s,
+                timeout=self._ws_timeout(),
                 heartbeat=15.0,
+                compress=0,
             ) as ws:
                 await ws.send_json(request_msg)
                 deadline = time.monotonic() + self._timeout_s
@@ -230,7 +245,8 @@ class E64WsLocalWssClient:
             async with self._session.ws_connect(
                 url,
                 ssl=self._ssl_param(),
-                timeout=self._timeout_s,
+                timeout=self._ws_timeout(),
+                compress=0,
             ) as ws:
                 snapshot.connected = True
                 for cmd in commands:
@@ -267,6 +283,9 @@ class E64WsLocalWssClient:
                             aiohttp.WSMsgType.CLOSED,
                             aiohttp.WSMsgType.CLOSING,
                         ):
+                            if snapshot.driver_state:
+                                # Already got live driver state; secondary command closed socket
+                                return snapshot
                             self._token = None
                             raise LocalWssAuthError(
                                 f"Grinder closed WSS session (code={ws.close_code})"

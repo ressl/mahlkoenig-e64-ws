@@ -37,12 +37,12 @@
           "maro_auto_sync": "MARO Model 1 Shots automatisch synchronisieren (maro_model_1_new_shot)",
           "gbs_finishing_hold": "Haltezeit für ACTIVE FINISHING (s)",
           "gbs_shot_window": "Shot-Timeout-Fenster (s, 0 = unbegrenzt)",
-          "gbs_machine_serial": "Emulierte Maschinen-Seriennummer (MA_SN)"
+          "gbs_machine_serial": "Emulierte Maschinen-ID (MA_SN — Standard 0000000000 belassen)"
         }
       },
       "local_wss": {
         "title": "Lokale On-Grinder HTTPS / WSS Live-Telemetrie",
-        "description": "Verbinde dich direkt lokal im WLAN mit deiner E64 WS für den Live-Mahlscheibenabstand in µm. Voraussetzung ist ein auf der Mühle gesetztes Owner-Passwort.",
+        "description": "Verbinde dich direkt lokal im WLAN mit deiner E64 WS für den Live-Mahlscheibenabstand in µm. Voraussetzung ist ein auf der Mühle gesetztes Owner-Passwort (mind. 8 Zeichen, Groß-/Kleinbuchstaben + Ziffer).{error_detail}",
         "data": {
           "local_host": "IP-Adresse / Hostname der Mühle",
           "local_wss_port": "WSS-Port (Standard 9997)",

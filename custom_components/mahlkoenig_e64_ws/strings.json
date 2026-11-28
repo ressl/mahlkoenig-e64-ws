@@ -37,12 +37,12 @@
           "maro_auto_sync": "Auto-Sync shots from MARO Model 1 (maro_model_1_new_shot)",
           "gbs_finishing_hold": "Finishing hold duration (s)",
           "gbs_shot_window": "Shot timeout window (s, 0 = unlimited)",
-          "gbs_machine_serial": "Emulated machine serial (MA_SN)"
+          "gbs_machine_serial": "Emulated machine ID (MA_SN — leave default 0000000000)"
         }
       },
       "local_wss": {
         "title": "Local On-Grinder HTTPS / WSS Live Telemetry",
-        "description": "Connect directly to your E64 WS over LAN for live micrometer burr distance (µm). Requires an Owner password set on the grinder's local settings.",
+        "description": "Connect directly to your E64 WS over LAN for live micrometer burr distance (µm). Requires an Owner password set on the grinder's local settings (min. 8 chars, upper+lower+digit).{error_detail}",
         "data": {
           "local_host": "Grinder IP Address / Hostname",
           "local_wss_port": "WSS Port (default 9997)",

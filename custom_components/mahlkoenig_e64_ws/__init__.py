@@ -113,13 +113,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
 
     local_wss: E64WsLocalWssClient | None = None
     if entry.data.get(CONF_ENABLE_LOCAL_WSS) and entry.data.get(CONF_LOCAL_HOST):
+        verify_local_ssl = bool(entry.data.get(CONF_LOCAL_VERIFY_SSL, False))
+        local_session = async_get_clientsession(hass, verify_ssl=verify_local_ssl)
         local_wss = E64WsLocalWssClient(
-            session,
+            local_session,
             str(entry.data[CONF_LOCAL_HOST]),
             str(entry.data.get(CONF_LOCAL_PASSWORD, "")),
             role=str(entry.data.get(CONF_LOCAL_ROLE, LOCAL_DEFAULT_ROLE)),
             wss_port=int(entry.data.get(CONF_LOCAL_WSS_PORT, LOCAL_WSS_DEFAULT_PORT)),
-            verify_ssl=bool(entry.data.get(CONF_LOCAL_VERIFY_SSL, False)),
+            verify_ssl=verify_local_ssl,
         )
 
     coordinator = MahlkoenigE64WsCoordinator(

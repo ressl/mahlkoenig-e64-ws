@@ -13,7 +13,16 @@ from custom_components.mahlkoenig_e64_ws.local_wss import (
     E64WsLocalWssClient,
     LocalWssAuthError,
     redact_secret,
+    sanitize_local_host,
 )
+
+
+def test_sanitize_local_host() -> None:
+    """Verify accidental URL schemes and paths are stripped from grinder host input."""
+    assert sanitize_local_host("172.23.10.187") == "172.23.10.187"
+    assert sanitize_local_host("https://172.23.10.187/") == "172.23.10.187"
+    assert sanitize_local_host("http://172.23.10.187/login.php") == "172.23.10.187"
+    assert sanitize_local_host("  wss://172.23.10.187/  ") == "172.23.10.187"
 
 
 def test_redact_secret_strips_tokens() -> None:
