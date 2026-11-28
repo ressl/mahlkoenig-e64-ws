@@ -59,7 +59,7 @@ class LocalWssSnapshot:
     """Latest read-only snapshot read directly from the E64 WS over LAN WSS."""
 
     connected: bool = False
-    live_dd_um: int | None = None
+    live_dd_um: float | None = None
     driver_state: dict[str, Any] = field(default_factory=dict)
     driver_config: dict[str, Any] = field(default_factory=dict)
     machine_info: dict[str, Any] = field(default_factory=dict)

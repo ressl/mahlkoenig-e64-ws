@@ -95,6 +95,8 @@
     "sensor": {
       "grind_setting": { "name": "Mahlgrad" },
       "grind_setting_live": { "name": "Mahlgrad (Live WSS)" },
+      "live_scale_weight": { "name": "Live-Waage" },
+      "live_grinder_state": { "name": "Mühlenstatus (Live WSS)" },
       "dose_weight": { "name": "Dosisgewicht" },
       "dose_deviation": { "name": "Dosisabweichung" },
       "grind_setting_deviation": { "name": "Mahlgrad-Abweichung" },

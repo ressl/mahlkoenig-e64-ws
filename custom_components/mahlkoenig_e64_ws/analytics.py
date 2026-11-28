@@ -213,13 +213,20 @@ def extract_device_status(
     return status
 
 
-def extract_live_dd_um(driver_state: dict[str, Any] | None) -> int | None:
-    """Extract live burr disc distance in µm from a local WSS RequestDriverStateResult payload."""
+def extract_live_dd_um(driver_state: dict[str, Any] | None) -> float | None:
+    """Extract live burr disc distance in µm from a local WSS RequestDriverStateResult.
+
+    The E64 WS reports `ddValueDum` in deci-micrometers (0.1 µm), e.g. 951 -> 95.1 µm
+    (matching Sync Cloud `dddActual: 95`).
+    """
     if not isinstance(driver_state, dict):
         return None
     data = driver_state.get("data") if isinstance(driver_state.get("data"), dict) else driver_state
-    for key in ("ddValueDum", "ddValueUm", "ddValue", "discDistanceUm", "discDistance"):
+    dum = data.get("ddValueDum")
+    if isinstance(dum, (int, float)) and not isinstance(dum, bool):
+        return round(float(dum) / 10.0, 1)
+    for key in ("ddValueUm", "ddValue", "discDistanceUm", "discDistance"):
         val = data.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
-            return int(round(val))
+            return round(float(val), 1)
     return None

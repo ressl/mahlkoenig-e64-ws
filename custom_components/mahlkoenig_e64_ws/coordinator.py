@@ -686,7 +686,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     async def _async_poll_local_wss(self, data: E64WsCoordinatorData) -> None:
         assert self.local_wss is not None
         try:
-            snap = await self.local_wss.async_fetch_snapshot(include_config=not self._initialized)
+            snap = await self.local_wss.async_fetch_snapshot(include_config=False)
             data.local_wss = snap
             # Enrich identity from RequestNachineInfo if Cloud is disabled
             mi = snap.machine_info.get("data") if isinstance(snap.machine_info.get("data"), dict) else snap.machine_info

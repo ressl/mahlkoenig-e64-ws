@@ -131,5 +131,5 @@ async def test_local_wss_query_and_snapshot_over_websocket(
 
         snap = await client.async_fetch_snapshot()
         assert snap.connected is True
-        assert snap.live_dd_um == 318
+        assert snap.live_dd_um == 31.8
         assert snap.machine_info["data"]["serial"] == "E64-LOCAL-9"

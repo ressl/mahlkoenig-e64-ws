@@ -202,5 +202,6 @@ def test_analytics_normalization(
     assert status["discHealth"] == 88
     assert status["motorTemperature"] == 34
 
-    assert extract_live_dd_um({"type": "RequestDriverStateResult", "data": {"ddValueDum": 817}}) == 817
-    assert extract_live_dd_um({"ddValueDum": 305}) == 305
+    assert extract_live_dd_um({"type": "RequestDriverStateResult", "data": {"ddValueDum": 951}}) == 95.1
+    assert extract_live_dd_um({"ddValueDum": 305}) == 30.5
+    assert extract_live_dd_um({"ddValueUm": 312}) == 312.0

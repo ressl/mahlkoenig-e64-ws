@@ -80,8 +80,11 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
 
     wss_snap = LocalWssSnapshot(
         connected=True,
-        live_dd_um=316,
-        driver_state={"type": "RequestDriverStateResult", "data": {"ddValueDum": 316}},
+        live_dd_um=95.1,
+        driver_state={
+            "type": "RequestDriverStateResult",
+            "data": {"ddValueDum": 951, "ntc1TempDegC": 34.25, "grindCurrentWeightGr": 0.2, "grindState": "Idle"},
+        },
         machine_info={"type": "RequestNachineInfoResult", "data": {"serial": "E64WS-2026-0042"}},
     )
 
@@ -153,8 +156,16 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         # Verify unified entities across all 3 paths
         grind_state = hass.states.get("sensor.kitchen_e64_ws_grind_setting")
         assert grind_state is not None
-        assert grind_state.state == "316"  # Prefers real-time Local WSS µm!
+        assert grind_state.state == "95.1"  # Prefers real-time Local WSS µm (ddValueDum / 10)!
         assert grind_state.attributes["source"] == "local_wss"
+
+        live_scale = hass.states.get("sensor.kitchen_e64_ws_live_scale_weight")
+        assert live_scale is not None
+        assert live_scale.state == "0.2"
+
+        live_state = hass.states.get("sensor.kitchen_e64_ws_grinder_state_live_wss")
+        assert live_state is not None
+        assert live_state.state == "Idle"
 
         dose_state = hass.states.get("sensor.kitchen_e64_ws_dose_weight")
         assert dose_state is not None

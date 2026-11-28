@@ -95,6 +95,8 @@
     "sensor": {
       "grind_setting": { "name": "Grind setting" },
       "grind_setting_live": { "name": "Grind setting (live WSS)" },
+      "live_scale_weight": { "name": "Live scale weight" },
+      "live_grinder_state": { "name": "Grinder state (live WSS)" },
       "dose_weight": { "name": "Dose weight" },
       "dose_deviation": { "name": "Dose deviation" },
       "grind_setting_deviation": { "name": "Grind setting deviation" },

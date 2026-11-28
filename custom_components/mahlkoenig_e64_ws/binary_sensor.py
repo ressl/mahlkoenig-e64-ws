@@ -91,7 +91,7 @@ BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
         device_class=BinarySensorDeviceClass.PROBLEM,
         requires_cloud=True,
         value_fn=lambda c, d: (
-            int(d.device_status["discHealth"]) <= c.burr_health_threshold
+            0 < int(d.device_status["discHealth"]) <= c.burr_health_threshold
             if isinstance(d.device_status.get("discHealth"), (int, float))
             else False
         ),

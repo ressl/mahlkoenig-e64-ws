@@ -210,11 +210,13 @@
     }
 
     _buildDialSvg(um) {
-      const clamped = Math.max(100, Math.min(1000, Number(um) || 250));
-      const ratio = (clamped - 100) / 900;
+      const num = Number(um);
+      const hasVal = um !== null && um !== undefined && um !== "" && !Number.isNaN(num);
+      const clamped = Math.max(50, Math.min(600, hasVal ? num : 150));
+      const ratio = (clamped - 50) / 550;
       const dashTotal = 220;
       const dashOffset = dashTotal * (1 - ratio);
-      const label = um !== null && um !== undefined ? `${Math.round(um)}` : "–";
+      const label = hasVal ? (Number.isInteger(num) ? `${num}` : num.toFixed(1)) : "–";
       return `
         <svg viewBox="0 0 120 120" width="108" height="108" aria-label="Burr setting micrometer dial">
           <circle cx="60" cy="60" r="46" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="9"

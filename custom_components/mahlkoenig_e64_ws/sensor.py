@@ -45,12 +45,36 @@ def _seconds_to_hours(val: Any) -> float | None:
     return round(float(val) / 3600.0, 2)
 
 
-def _best_grind_setting(data: E64WsCoordinatorData) -> int | None:
+def _best_grind_setting(data: E64WsCoordinatorData) -> float | None:
     """Prefer real-time local WSS burr distance (µm) when available, else last cloud grind."""
     if data.local_wss.connected and data.local_wss.live_dd_um is not None:
         return data.local_wss.live_dd_um
     if data.latest_grind and data.latest_grind.grind_setting_um is not None:
-        return data.latest_grind.grind_setting_um
+        return float(data.latest_grind.grind_setting_um)
+    return None
+
+
+def _wss_driver_data(data: E64WsCoordinatorData) -> dict[str, Any]:
+    raw = data.local_wss.driver_state
+    if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+        return raw["data"]
+    return {}
+
+
+def _best_motor_temp(data: E64WsCoordinatorData) -> float | None:
+    """Prefer live local WSS NTC1 temperature (°C) when valid, else Sync Cloud."""
+    wss = _wss_driver_data(data)
+    ntc1 = wss.get("ntc1TempDegC")
+    if (
+        data.local_wss.connected
+        and isinstance(ntc1, (int, float))
+        and not isinstance(ntc1, bool)
+        and -20.0 < float(ntc1) < 150.0
+    ):
+        return round(float(ntc1), 1)
+    cloud_temp = data.device_status.get("motorTemperature")
+    if isinstance(cloud_temp, (int, float)) and not isinstance(cloud_temp, bool):
+        return float(cloud_temp)
     return None
 
 
@@ -134,6 +158,32 @@ SENSORS: tuple[E64WsSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         requires_local_wss=True,
         value_fn=lambda d: d.local_wss.live_dd_um,
+    ),
+    E64WsSensorDescription(
+        key="live_scale_weight",
+        translation_key="live_scale_weight",
+        icon="mdi:scale-bathroom",
+        native_unit_of_measurement=UnitOfMass.GRAMS,
+        device_class=SensorDeviceClass.WEIGHT,
+        state_class=SensorStateClass.MEASUREMENT,
+        requires_local_wss=True,
+        value_fn=lambda d: (
+            round(float(_wss_driver_data(d)["grindCurrentWeightGr"]), 1)
+            if d.local_wss.connected
+            and isinstance(_wss_driver_data(d).get("grindCurrentWeightGr"), (int, float))
+            else None
+        ),
+    ),
+    E64WsSensorDescription(
+        key="live_grinder_state",
+        translation_key="live_grinder_state",
+        icon="mdi:state-machine",
+        requires_local_wss=True,
+        value_fn=lambda d: (
+            str(_wss_driver_data(d)["grindState"])
+            if d.local_wss.connected and _wss_driver_data(d).get("grindState")
+            else None
+        ),
     ),
     E64WsSensorDescription(
         key="dose_weight",
@@ -329,8 +379,7 @@ SENSORS: tuple[E64WsSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        requires_cloud=True,
-        value_fn=lambda d: d.device_status.get("motorTemperature"),
+        value_fn=_best_motor_temp,
     ),
     E64WsSensorDescription(
         key="motor_on_time",
