@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mahlkoenig_e64_ws"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 MANUFACTURER = "Mahlkönig"
 DEFAULT_MODEL = "E64 WS"
 
@@ -43,6 +43,12 @@ CLOUD_ADMIN_FIRMWARE_QUERY_PATH = "/api/admin-service/firmware/query"
 CLOUD_ADMIN_NOTIF_UNREAD_PATH = "/api/admin-service/notification/unreadCount"
 CLOUD_ADMIN_NOTIF_QUERY_PATH = "/api/admin-service/notification/query"
 CLOUD_ADMIN_NOTIF_MARK_READ_PATH = "/api/admin-service/notification/markRead"
+
+# Device-service endpoints (accessible on both Home/Consumer & Commercial accounts)
+CLOUD_DEVICE_LATEST_GRIND_PATH = "/api/device-service/grind-event/latest"
+CLOUD_DEVICE_BREW_FIND_PATH = "/api/device-service/brew-event/find"
+CLOUD_DEVICE_INFO_PATH = "/api/device-service/device/"
+CLOUD_DEVICE_FIRMWARE_CHECK_PATH = "/api/device-service/firmware/checkUpdate"
 
 CLOUD_TOKEN_TTL_S = 480  # tokens live ~600s; re-authenticate cleanly before expiry
 CLOUD_LOOKBACK_DAYS = 14

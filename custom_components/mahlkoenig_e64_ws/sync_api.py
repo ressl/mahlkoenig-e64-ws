@@ -37,6 +37,9 @@ from .const import (
     CLOUD_DASHBOARD_SHOT_HISTORY_PATH,
     CLOUD_DASHBOARD_STORES_MANAGED_PATH,
     CLOUD_DASHBOARD_STORES_PATH,
+    CLOUD_DEVICE_BREW_FIND_PATH,
+    CLOUD_DEVICE_FIRMWARE_CHECK_PATH,
+    CLOUD_DEVICE_LATEST_GRIND_PATH,
     CLOUD_LOOKBACK_DAYS,
     CLOUD_TOKEN_TTL_S,
     RECENT_GRINDS_LIMIT,
@@ -51,7 +54,11 @@ class MahlkoenigApiError(Exception):
 
 
 class MahlkoenigAuthError(MahlkoenigApiError):
-    """Authentication or authorization error with Mahlkönig Sync Cloud."""
+    """Authentication error (invalid/expired credentials — HTTP 401)."""
+
+
+class MahlkoenigForbiddenError(MahlkoenigApiError):
+    """Endpoint is forbidden for this account role (HTTP 403 — not a login failure)."""
 
 
 @dataclass(slots=True)
@@ -86,6 +93,7 @@ class MahlkoenigSyncApiClient:
         self._base_url = base_url.rstrip("/")
         self._token: str | None = None
         self._token_ts: float = 0.0
+        self._forbidden_paths: set[str] = set()
 
     async def async_login(self) -> str:
         """Authenticate against security-service and store a fresh Bearer JWT."""
@@ -139,7 +147,9 @@ class MahlkoenigSyncApiClient:
         params: dict[str, Any] | None = None,
         retry_auth: bool = True,
     ) -> Any:
-        """Send an authenticated JSON request with automatic single re-login on 401/403."""
+        """Send an authenticated JSON request with automatic single re-login on 401."""
+        if path in self._forbidden_paths:
+            raise MahlkoenigForbiddenError(f"Endpoint {path} is not permitted for this account")
         token = await self._async_ensure_token()
         url = f"{self._base_url}{path}"
         headers = {
@@ -155,7 +165,7 @@ class MahlkoenigSyncApiClient:
                 headers=headers,
                 timeout=aiohttp.ClientTimeout(total=25),
             ) as resp:
-                if resp.status in (401, 403):
+                if resp.status == 401:
                     if retry_auth:
                         await self.async_login()
                         return await self._async_request(
@@ -165,7 +175,12 @@ class MahlkoenigSyncApiClient:
                             params=params,
                             retry_auth=False,
                         )
-                    raise MahlkoenigAuthError(f"Sync Cloud unauthorized on {path} (HTTP {resp.status})")
+                    raise MahlkoenigAuthError(f"Sync Cloud unauthorized on {path} (HTTP 401)")
+                if resp.status == 403:
+                    self._forbidden_paths.add(path)
+                    raise MahlkoenigForbiddenError(
+                        f"Sync Cloud endpoint {path} not available for this account role (HTTP 403)"
+                    )
                 if resp.status == 204:
                     return None
                 if resp.status >= 400:
@@ -373,6 +388,62 @@ class MahlkoenigSyncApiClient:
         data = await self._async_request("POST", CLOUD_ADMIN_GRIND_EVENTS_PATH, json_body=body)
         items = data.get("items") if isinstance(data, dict) else None
         return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+    async def async_get_latest_grind_event(
+        self, device_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Fetch latest GrindEvent via device-service (works on Home/Consumer accounts)."""
+        dev = device_id or self.device_id
+        if not dev:
+            return None
+        data = await self._async_request(
+            "GET", CLOUD_DEVICE_LATEST_GRIND_PATH, params={"deviceId": dev}
+        )
+        return data if isinstance(data, dict) and data.get("eventUuid") else None
+
+    async def async_find_device_brew_events(
+        self,
+        device_id: str | None = None,
+        *,
+        limit: int = RECENT_GRINDS_LIMIT,
+    ) -> list[dict[str, Any]]:
+        """Fetch BrewEvents via device-service (works on Home/Consumer accounts)."""
+        dev = device_id or self.device_id
+        if not dev:
+            return []
+        body: dict[str, Any] = {
+            "deviceId": dev,
+            "pager": {"firstResult": 0, "pageSize": limit},
+            "orderBy": "cloudDate",
+            "orderDir": "DESC",
+        }
+        data = await self._async_request("POST", CLOUD_DEVICE_BREW_FIND_PATH, json_body=body)
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            return [x for x in data["items"] if isinstance(x, dict)]
+        return []
+
+    async def async_check_firmware_update(
+        self,
+        device_id: str | None = None,
+        *,
+        device_type: str | None = None,
+        current_ver: int = 0,
+    ) -> dict[str, Any] | None:
+        """Check latest firmware via device-service (works on Home/Consumer accounts)."""
+        dev = device_id or self.device_id
+        if not dev:
+            return None
+        params: dict[str, Any] = {"deviceId": dev, "currentVer": current_ver}
+        if device_type:
+            params["type"] = device_type
+        data = await self._async_request(
+            "GET", CLOUD_DEVICE_FIRMWARE_CHECK_PATH, params=params
+        )
+        if isinstance(data, dict) and isinstance(data.get("payload"), dict):
+            return data["payload"]
+        return None
 
     async def async_get_shot_history(
         self,

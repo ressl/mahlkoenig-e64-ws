@@ -24,9 +24,11 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CLOUD_AUTH_TOKEN_PATH,
     CLOUD_BASE_URL,
     CLOUD_DASHBOARD_STORES_MANAGED_PATH,
+    CLOUD_DEVICE_LATEST_GRIND_PATH,
 )
 from custom_components.mahlkoenig_e64_ws.sync_api import (
     MahlkoenigAuthError,
+    MahlkoenigForbiddenError,
     MahlkoenigSyncApiClient,
 )
 
@@ -139,6 +141,38 @@ async def test_sync_write_recipe_and_slots() -> None:
 
     assert created["cloudRecipeId"] == 777
     assert slots[0]["slot"] == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_403_raises_forbidden_not_auth_and_device_service_latest_works(
+    sample_grind_event: dict[str, Any],
+) -> None:
+    """Verify HTTP 403 caches forbidden path (no false reauth) and device-service latest works."""
+    with aioresponses() as mocked:
+        mocked.post(
+            f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
+            payload={"access_token": "consumer-jwt"},
+        )
+        mocked.post(f"{CLOUD_BASE_URL}{CLOUD_ADMIN_GRIND_EVENTS_PATH}", status=403)
+        mocked.get(
+            f"{CLOUD_BASE_URL}{CLOUD_DEVICE_LATEST_GRIND_PATH}?deviceId=dev-e64-001",
+            payload=sample_grind_event,
+        )
+
+        async with aiohttp.ClientSession() as session:
+            api = MahlkoenigSyncApiClient(
+                session, "home@example.com", "secret", device_id="dev-e64-001"
+            )
+            with pytest.raises(MahlkoenigForbiddenError):
+                await api.async_get_grind_events()
+            # Second call is short-circuited without hitting HTTP again
+            with pytest.raises(MahlkoenigForbiddenError):
+                await api.async_get_grind_events()
+
+            latest = await api.async_get_latest_grind_event("dev-e64-001")
+
+    assert latest is not None
+    assert latest["eventUuid"] == "grind-uuid-1"
 
 
 def test_analytics_normalization(

@@ -63,7 +63,12 @@ from .const import (
 )
 from .gbs_server import GbsGrindResult, GbsShotRecord, GbsStateMachine, LocalGbsHttpServer
 from .local_wss import E64WsLocalWssClient, LocalWssError, LocalWssSnapshot
-from .sync_api import MahlkoenigApiError, MahlkoenigAuthError, MahlkoenigSyncApiClient
+from .sync_api import (
+    MahlkoenigApiError,
+    MahlkoenigAuthError,
+    MahlkoenigForbiddenError,
+    MahlkoenigSyncApiClient,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,6 +163,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._last_slow_update: float = 0.0
         self._initialized: bool = False
         self._last_seen_grind_uuid: str | None = None
+        self._grind_history_buffer: list[dict[str, Any]] = []
 
         # Runtime settings adjustable via HA Number/Switch/Select entities
         self.burr_health_threshold: int = int(
@@ -449,22 +455,33 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._initialized = True
         return data
 
+    def _merge_grind_buffer(self, grinds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Maintain a deduplicated newest-first rolling buffer (useful on Home accounts)."""
+        seen: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        for item in [*grinds, *self._grind_history_buffer]:
+            if not isinstance(item, dict):
+                continue
+            uid = str(item.get("eventUuid") or "")
+            if uid and uid in seen:
+                continue
+            if uid:
+                seen.add(uid)
+            merged.append(item)
+            if len(merged) >= RECENT_GRINDS_LIMIT:
+                break
+        self._grind_history_buffer = merged
+        return merged
+
     async def _async_poll_cloud(self, data: E64WsCoordinatorData, now: float) -> None:
-        """Poll Sync Cloud across fast, medium, and slow tiers."""
+        """Poll Sync Cloud across fast, medium, and slow tiers (Home & Commercial accounts)."""
         assert self.sync_api is not None
         try:
             devices = await self.sync_api.async_get_devices()
-            grinds = await self.sync_api.async_get_grind_events(limit=RECENT_GRINDS_LIMIT)
-            shot_history: list[dict[str, Any]] = []
-            try:
-                shot_history = await self.sync_api.async_get_shot_history(limit=RECENT_GRINDS_LIMIT)
-            except MahlkoenigApiError as err:
-                _LOGGER.debug("Sync shot-history poll skipped: %s", err)
         except MahlkoenigAuthError as err:
             raise ConfigEntryAuthFailed(f"Mahlkönig Sync authentication failed: {err}") from err
         except MahlkoenigApiError as err:
             data.cloud_connected = False
-            # If Cloud is the only active path, surface UpdateFailed cleanly
             if not self.gbs_enabled and not self.local_wss_enabled:
                 raise UpdateFailed(f"Mahlkönig Sync Cloud error: {err}") from err
             _LOGGER.warning("Mahlkönig Sync Cloud temporarily unavailable: %s", err)
@@ -481,6 +498,42 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             data.serial = str(selected_device.get("serial") or data.serial or "") or None
             if selected_device.get("name"):
                 data.device_name = str(selected_device["name"])
+
+        # Fetch grinds: try bulk admin-service query first (Commercial), fall back seamlessly
+        # to device-service/grind-event/latest (works on Home/Consumer accounts with HTTP 200).
+        grinds: list[dict[str, Any]] = []
+        try:
+            grinds = await self.sync_api.async_get_grind_events(limit=RECENT_GRINDS_LIMIT)
+        except MahlkoenigAuthError as err:
+            raise ConfigEntryAuthFailed(f"Mahlkönig Sync authentication failed: {err}") from err
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Bulk grind-event query unavailable (%s); using device-service latest", err)
+
+        if not grinds and data.device_id:
+            try:
+                latest_ev = await self.sync_api.async_get_latest_grind_event(data.device_id)
+                if latest_ev:
+                    grinds = [latest_ev]
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("device-service latest grind skipped: %s", err)
+
+        grinds = self._merge_grind_buffer(grinds)
+
+        # Fetch paired Sync Scale brews (dashboard shot-history when storeId exists, else device-service)
+        shot_history: list[dict[str, Any]] = []
+        device_brews: list[dict[str, Any]] = []
+        if self.sync_api.store_id is not None:
+            try:
+                shot_history = await self.sync_api.async_get_shot_history(limit=RECENT_GRINDS_LIMIT)
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("Sync shot-history poll skipped: %s", err)
+        if not shot_history and data.device_id:
+            try:
+                device_brews = await self.sync_api.async_find_device_brew_events(
+                    data.device_id, limit=RECENT_GRINDS_LIMIT
+                )
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("device-service brew-event/find skipped: %s", err)
 
         latest_status_entity: dict[str, Any] | None = None
         if not nested_get(selected_device, "status.status"):
@@ -509,6 +562,10 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             b = sh.get("brew") if isinstance(sh.get("brew"), dict) else None
             if g and b and g.get("eventUuid"):
                 brew_by_grind_uuid[str(g["eventUuid"])] = b
+        for b in device_brews:
+            guuid = nested_get(b, "payload.grindEventUuid")
+            if guuid and str(guuid) not in brew_by_grind_uuid:
+                brew_by_grind_uuid[str(guuid)] = b
 
         latest_grind_raw = grinds[0] if grinds else None
         latest_brew_raw: dict[str, Any] | None = None
@@ -609,6 +666,20 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 ) or None
                 data.latest_firmware_notes = str(latest.get("notes") or "")
                 data.latest_firmware_url = latest.get("downloadUrl")
+        except MahlkoenigForbiddenError:
+            if data.device_id:
+                try:
+                    fw = await self.sync_api.async_check_firmware_update(
+                        data.device_id, device_type=data.model
+                    )
+                    if fw:
+                        data.latest_firmware_version = (
+                            fw.get("versionText") or str(fw.get("version") or "")
+                        ) or None
+                        data.latest_firmware_notes = str(fw.get("notes") or "")
+                        data.latest_firmware_url = fw.get("downloadUrl")
+                except MahlkoenigApiError as err:
+                    _LOGGER.debug("device-service firmware check skipped: %s", err)
         except MahlkoenigApiError as err:
             _LOGGER.debug("Sync firmware poll skipped: %s", err)
 
