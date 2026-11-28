@@ -1,0 +1,21 @@
+title: Mahlkönig E64 WS
+views:
+  - title: Übersicht
+    path: overview
+    icon: mdi:grain
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:mahlkoenig-e64-ws-overview-card
+            title: Mahlkönig E64 WS
+          - type: custom:mahlkoenig-e64-ws-gbs-card
+            title: Grind-by-Sync (Lokal & MARO Auto-Sync)
+      - type: grid
+        cards:
+          - type: custom:mahlkoenig-e64-ws-history-card
+            title: Mahlgrad-Verlauf & letzte Mahlungen
+            limit: 15
+          - type: custom:mahlkoenig-e64-ws-recipes-card
+            title: Mahlkönig Sync Cloud-Rezepte

@@ -1,0 +1,171 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mahlkönig E64 WS — Verbindungswege wählen",
+        "description": "Aktiviere beliebig viele der drei offiziellen Stock-Firmware-Wege: Mahlkönig Sync Cloud (Telemetrie, Mahlscheiben-Zustand, Cloud-Rezepte), lokales Grind-by-Sync („Xenia“-M2M-Server für automatische Mahlgrad-Nachregelung & MARO Model 1 Auto-Sync) und lokales On-Grinder WSS (Live-Mahlgrad in µm im WLAN).",
+        "data": {
+          "device_name": "Name der Mühle",
+          "enable_cloud": "Mahlkönig Sync Cloud API aktivieren (sync.mahlkoenig.com)",
+          "enable_gbs": "Lokales Grind-by-Sync („Xenia“-M2M-Server + MARO Auto-Sync) aktivieren",
+          "enable_local_wss": "Lokales On-Grinder Live-WSS aktivieren (benötigt Owner-Passwort auf der Mühle)"
+        }
+      },
+      "cloud": {
+        "title": "Mahlkönig Sync Cloud Anmeldung",
+        "description": "Melde dich mit deinem Mahlkönig-Sync-Konto an. Store ID und Mühle werden automatisch erkannt — lasse Store ID leer, sofern du sie nicht manuell überschreiben möchtest.",
+        "data": {
+          "cloud_username": "Sync-Konto E-Mail",
+          "cloud_password": "Sync-Konto Passwort",
+          "store_id": "Store ID (optional — automatische Erkennung wenn leer)"
+        }
+      },
+      "cloud_select": {
+        "title": "Store & Mühle auswählen",
+        "description": "In deinem Mahlkönig-Sync-Konto wurden mehrere Stores oder Mühlen gefunden. Wähle das gewünschte Gerät aus.",
+        "data": {
+          "store_id": "Store",
+          "device_id": "Mühle"
+        }
+      },
+      "gbs": {
+        "title": "Lokales Grind-by-Sync („Xenia“-M2M-Server)",
+        "description": "Öffne an der E64 WS: Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host und trage dort die lokale IP-Adresse deines Home Assistant ein. Die Mühle fragt Port 80 alle 2 Sekunden ab. Mit MARO Auto-Sync werden Shots der MARO Model 1 automatisch an die Mühle gesendet.",
+        "data": {
+          "gbs_bind_host": "Bind-Adresse",
+          "gbs_port": "HTTP-Port (E64 WS nutzt standardmäßig 80)",
+          "maro_auto_sync": "MARO Model 1 Shots automatisch synchronisieren (maro_model_1_new_shot)",
+          "gbs_finishing_hold": "Haltezeit für ACTIVE FINISHING (s)",
+          "gbs_shot_window": "Shot-Timeout-Fenster (s, 0 = unbegrenzt)",
+          "gbs_machine_serial": "Emulierte Maschinen-Seriennummer (MA_SN)"
+        }
+      },
+      "local_wss": {
+        "title": "Lokale On-Grinder HTTPS / WSS Live-Telemetrie",
+        "description": "Verbinde dich direkt lokal im WLAN mit deiner E64 WS für den Live-Mahlscheibenabstand in µm. Voraussetzung ist ein auf der Mühle gesetztes Owner-Passwort.",
+        "data": {
+          "local_host": "IP-Adresse / Hostname der Mühle",
+          "local_wss_port": "WSS-Port (Standard 9997)",
+          "local_role": "Benutzerrolle (Standard Owner)",
+          "local_password": "Owner-Passwort",
+          "local_verify_ssl": "TLS-Zertifikat prüfen (für Standard-Zertifikat der Mühle aus lassen)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Mahlkönig Sync Cloud erneut anmelden",
+        "description": "Gib das aktualisierte Mahlkönig-Sync-Passwort für {username} ein.",
+        "data": {
+          "cloud_password": "Sync-Konto Passwort"
+        }
+      }
+    },
+    "error": {
+      "no_mode_selected": "Bitte mindestens einen Verbindungsweg aktivieren (Sync Cloud, Lokales GbS oder Lokales WSS).",
+      "invalid_auth": "Ungültige Mahlkönig-Sync E-Mail oder falsches Passwort.",
+      "cannot_connect": "sync.mahlkoenig.com ist nicht erreichbar. Bitte Internetverbindung prüfen.",
+      "invalid_store_id": "Die Store ID muss eine positive ganze Zahl sein.",
+      "invalid_local_auth": "Lokale Anmeldung an der Mühle fehlgeschlagen. Bitte Owner-Passwort auf der E64 WS prüfen.",
+      "cannot_connect_local": "Keine lokale HTTPS/WSS-Verbindung zur E64 WS möglich. Bitte IP-Adresse und WLAN prüfen."
+    },
+    "abort": {
+      "already_configured": "Diese Mahlkönig E64 WS ist bereits eingerichtet.",
+      "reauth_successful": "Erneute Anmeldung bei Mahlkönig Sync erfolgreich."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mahlkönig E64 WS Optionen",
+        "description": "Abfrageintervalle, Mahlscheiben-Warnschwelle, lokalen Grind-by-Sync-Server und MARO Model 1 Auto-Sync anpassen.",
+        "data": {
+          "scan_interval": "Schnelles Abfrageintervall (Sekunden)",
+          "stats_scan_interval": "Statistik- & Fehler-Abfrageintervall (Sekunden)",
+          "burr_health_threshold": "Warnschwelle Mahlscheiben-Zustand (%)",
+          "enable_gbs": "Lokalen Grind-by-Sync („Xenia“-M2M) Server aktivieren",
+          "gbs_port": "Lokaler GbS HTTP-Port",
+          "maro_auto_sync": "MARO Model 1 Shots automatisch an E64 WS senden",
+          "gbs_finishing_hold": "GbS Finishing-Haltezeit (Sekunden)",
+          "gbs_shot_window": "GbS Shot-Timeout (Sekunden, 0 = unbegrenzt)",
+          "gbs_accept_browser_headers": "Browser-Header (Origin/Sec-Fetch) am GbS-Port erlauben"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "grind_setting": { "name": "Mahlgrad" },
+      "grind_setting_live": { "name": "Mahlgrad (Live WSS)" },
+      "dose_weight": { "name": "Dosisgewicht" },
+      "dose_deviation": { "name": "Dosisabweichung" },
+      "grind_setting_deviation": { "name": "Mahlgrad-Abweichung" },
+      "grind_time": { "name": "Mahldauer" },
+      "last_grind": { "name": "Letzte Mahlung" },
+      "yield_weight": { "name": "Getränkegewicht" },
+      "shot_time": { "name": "Bezugszeit" },
+      "brew_ratio": { "name": "Brew-Ratio" },
+      "shot_quality": { "name": "Shot-Qualität" },
+      "shot_quality_brew_time": { "name": "Shot-Qualität (Bezugszeit)" },
+      "shot_quality_grind_weight": { "name": "Shot-Qualität (Dosis)" },
+      "dose_target": { "name": "Ziel-Dosis" },
+      "grind_setting_target": { "name": "Ziel-Mahlgrad" },
+      "brew_time_target": { "name": "Ziel-Bezugszeit" },
+      "grind_time_target": { "name": "Ziel-Mahldauer" },
+      "recipe_mode": { "name": "Rezept-Modus" },
+      "recipe_index": { "name": "Rezept-Slot" },
+      "cloud_recipes_count": { "name": "Cloud-Rezepte" },
+      "disc_health": { "name": "Mahlscheiben-Zustand" },
+      "disc_usage_time": { "name": "Mahlscheiben-Laufzeit" },
+      "motor_temperature": { "name": "Motortemperatur" },
+      "motor_on_time": { "name": "Motor-Laufzeit" },
+      "grinds_today": { "name": "Mahlungen heute" },
+      "coffee_ground_today": { "name": "Kaffee heute gemahlen" },
+      "total_grinds": { "name": "Mahlungen gesamt" },
+      "total_shots": { "name": "Shots gesamt" },
+      "shots_on_target": { "name": "Shots im Zielbereich" },
+      "active_errors": { "name": "Aktive Fehler" },
+      "last_error": { "name": "Letzter Fehler" },
+      "unread_notifications": { "name": "Ungelesene Meldungen" },
+      "gbs_phase": { "name": "Grind-by-Sync Phase" },
+      "gbs_target_weight": { "name": "GbS Ziel-Ertrag" },
+      "gbs_filter": { "name": "GbS Sieb" },
+      "gbs_last_reported_time": { "name": "GbS letzte Bezugszeit" },
+      "gbs_last_reported_weight": { "name": "GbS letzter Ertrag" },
+      "gbs_grinder_ip": { "name": "GbS Mühlen-IP" },
+      "gbs_last_poll": { "name": "GbS letzte Abfrage" }
+    },
+    "binary_sensor": {
+      "cloud_connected": { "name": "Sync Cloud verbunden" },
+      "gbs_grinder_connected": { "name": "GbS Mühle verbunden" },
+      "gbs_shot_running": { "name": "GbS Bezug aktiv" },
+      "machine_ready_for_gbs": { "name": "Maschine bereit für GbS" },
+      "local_wss_connected": { "name": "Lokales WSS verbunden" },
+      "standby_active": { "name": "Standby aktiv" },
+      "has_active_error": { "name": "Aktiver Fehler" },
+      "burr_replacement_due": { "name": "Mahlscheibenwechsel fällig" },
+      "last_grind_successful": { "name": "Letzte Mahlung erfolgreich" }
+    },
+    "switch": {
+      "maro_auto_sync": { "name": "MARO Model 1 Auto-Sync" },
+      "gbs_machine_ready": { "name": "GbS Maschine bereit" },
+      "gbs_tank_full": { "name": "GbS Wassertank voll" }
+    },
+    "button": {
+      "force_refresh": { "name": "Jetzt aktualisieren" },
+      "gbs_arm_shot": { "name": "GbS Bezug scharfschalten" },
+      "gbs_abort_shot": { "name": "GbS Bezug abbrechen" },
+      "mark_notifications_read": { "name": "Meldungen als gelesen markieren" }
+    },
+    "number": {
+      "burr_health_threshold": { "name": "Warnschwelle Mahlscheiben" },
+      "gbs_finishing_hold": { "name": "GbS Finishing-Haltezeit" },
+      "gbs_shot_window": { "name": "GbS Shot-Fenster" },
+      "gbs_machine_temp": { "name": "GbS gemeldete Temperatur" }
+    },
+    "select": {
+      "cloud_recipe": { "name": "Ausgewähltes Cloud-Rezept" }
+    },
+    "update": {
+      "firmware": { "name": "Firmware" }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+[project]
+name = "mahlkoenig-e64-ws-ha"
+version = "1.0.0"
+description = "Home Assistant custom integration & Lovelace dashboard for Mahlkönig E64 WS espresso grinders (Sync Cloud, Local Grind-by-Sync M2M & Local WSS)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12,<3.14"
+
+[dependency-groups]
+dev = [
+  "aioresponses>=0.7.8",
+  "homeassistant>=2025.1.0",
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.24.0",
+  "pytest-cov>=6.0.0",
+  "pytest-homeassistant-custom-component>=0.13.200",
+  "ruff>=0.8.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "F",
+  "W",
+  "I",
+  "UP",
+  "B",
+  "SIM",
+  "ASYNC",
+]
+ignore = [
+  "E501",
+  "SIM105",
+]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+combine-as-imports = true

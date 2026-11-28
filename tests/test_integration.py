@@ -1,0 +1,326 @@
+"""End-to-end integration tests: all 3 paths, entities, MARO Auto-Sync, services, WS & diagnostics."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.core import HomeAssistant
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.mahlkoenig_e64_ws.const import (
+    CONF_CLOUD_PASSWORD,
+    CONF_CLOUD_USERNAME,
+    CONF_COMPANY_ID,
+    CONF_DEVICE_ID,
+    CONF_DEVICE_NAME,
+    CONF_ENABLE_CLOUD,
+    CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_WSS,
+    CONF_GBS_BIND_HOST,
+    CONF_GBS_PORT,
+    CONF_LOCAL_HOST,
+    CONF_LOCAL_PASSWORD,
+    CONF_MARO_AUTO_SYNC,
+    CONF_STORE_ID,
+    DOMAIN,
+    EVENT_GBS_SHOT_REPORTED,
+    EVENT_MARO_NEW_SHOT,
+)
+from custom_components.mahlkoenig_e64_ws.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from custom_components.mahlkoenig_e64_ws.local_wss import LocalWssSnapshot
+from custom_components.mahlkoenig_e64_ws.services import (
+    SERVICE_ABORT_SHOT,
+    SERVICE_ARM_SHOT,
+    SERVICE_ASSIGN_RECIPE_SLOT,
+    SERVICE_CREATE_CLOUD_RECIPE,
+    SERVICE_QUERY_LOCAL_WSS,
+    SERVICE_REPORT_SHOT,
+    SERVICE_SET_GBS_MACHINE_STATE,
+)
+
+
+@pytest.mark.asyncio
+async def test_full_three_path_setup_entities_maro_sync_and_services(
+    hass: HomeAssistant,
+    sample_device: dict[str, Any],
+    sample_grind_event: dict[str, Any],
+    sample_shot_history: list[dict[str, Any]],
+    sample_cloud_recipes: list[dict[str, Any]],
+    hass_ws_client: Any,
+) -> None:
+    """Verify full setup with Cloud + Local GbS + Local WSS, MARO Auto-Sync, services & WS."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kitchen E64 WS",
+        unique_id="dev-e64-001",
+        data={
+            CONF_DEVICE_NAME: "Kitchen E64 WS",
+            CONF_ENABLE_CLOUD: True,
+            CONF_CLOUD_USERNAME: "barista@example.com",
+            CONF_CLOUD_PASSWORD: "secret",
+            CONF_STORE_ID: 3868,
+            CONF_COMPANY_ID: 1001,
+            CONF_DEVICE_ID: "dev-e64-001",
+            CONF_ENABLE_GBS: True,
+            CONF_GBS_BIND_HOST: "127.0.0.1",
+            CONF_GBS_PORT: 0,  # OS-assigned ephemeral free port for test isolation
+            CONF_MARO_AUTO_SYNC: True,
+            CONF_ENABLE_LOCAL_WSS: True,
+            CONF_LOCAL_HOST: "192.168.1.50",
+            CONF_LOCAL_PASSWORD: "owner-secret",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    wss_snap = LocalWssSnapshot(
+        connected=True,
+        live_dd_um=316,
+        driver_state={"type": "RequestDriverStateResult", "data": {"ddValueDum": 316}},
+        machine_info={"type": "RequestNachineInfoResult", "data": {"serial": "E64WS-2026-0042"}},
+    )
+
+    with (
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_devices",
+            new=AsyncMock(return_value=[sample_device]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_grind_events",
+            new=AsyncMock(return_value=[sample_grind_event]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_shot_history",
+            new=AsyncMock(return_value=sample_shot_history),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_error_events",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_quick_stats",
+            new=AsyncMock(return_value={"totalGrinds": 420, "totalShots": 380, "shotsOnTarget": 310}),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_unread_notification_count",
+            new=AsyncMock(return_value=2),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_notifications",
+            new=AsyncMock(return_value=[{"notificationId": 11, "read": False}]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_cloud_recipes",
+            new=AsyncMock(return_value=sample_cloud_recipes),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_device_recipe_slots",
+            new=AsyncMock(return_value=[{"slot": 1, "recipe": sample_cloud_recipes[0]}]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_recipe_threshold",
+            new=AsyncMock(return_value={"brewTime": [2000, 4000]}),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_firmware_releases",
+            new=AsyncMock(return_value=[{"versionText": "1.17.0", "notes": "GbS stability"}]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_create_cloud_recipe",
+            new=AsyncMock(return_value={"cloudRecipeId": 503, "name": "Light Roast"}),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_assign_recipe_slots",
+            new=AsyncMock(return_value=[{"slot": 2, "deviceId": "dev-e64-001"}]),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.local_wss.E64WsLocalWssClient.async_fetch_snapshot",
+            new=AsyncMock(return_value=wss_snap),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.local_wss.E64WsLocalWssClient.async_query_command",
+            new=AsyncMock(return_value={"type": "RequestDriverStateResult", "data": {"ddValueDum": 316}}),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        # Verify unified entities across all 3 paths
+        grind_state = hass.states.get("sensor.kitchen_e64_ws_grind_setting")
+        assert grind_state is not None
+        assert grind_state.state == "316"  # Prefers real-time Local WSS µm!
+        assert grind_state.attributes["source"] == "local_wss"
+
+        dose_state = hass.states.get("sensor.kitchen_e64_ws_dose_weight")
+        assert dose_state is not None
+        assert dose_state.state == "18.2"
+
+        disc_state = hass.states.get("sensor.kitchen_e64_ws_burr_health")
+        assert disc_state is not None
+        assert disc_state.state == "88"
+
+        fw_state = hass.states.get("update.kitchen_e64_ws_firmware")
+        assert fw_state is not None
+        assert fw_state.attributes["installed_version"] == "1.16.24"
+        assert fw_state.attributes["latest_version"] == "1.17.0"
+
+        # Closed-loop MARO Model 1 -> E64 WS GbS Auto-Sync!
+        reported_events: list[dict[str, Any]] = []
+        hass.bus.async_listen(
+            EVENT_GBS_SHOT_REPORTED, lambda ev: reported_events.append(dict(ev.data))
+        )
+
+        # Simulate grinder rotary knob press via arm_shot service
+        await hass.services.async_call(DOMAIN, SERVICE_ARM_SHOT, {}, blocking=True)
+        assert hass.states.get("binary_sensor.kitchen_e64_ws_gbs_shot_running").state == "on"
+
+        # Fire maro_model_1_new_shot from MARO Model 1 integration
+        hass.bus.async_fire(
+            EVENT_MARO_NEW_SHOT,
+            {
+                "shot_id": "maro-shot-99",
+                "duration_s": 29.2,
+                "yield_g": 37.8,
+                "coffee": "Ethiopia Guji",
+            },
+        )
+        await hass.async_block_till_done()
+
+        assert len(reported_events) == 1
+        assert reported_events[0]["source"] == "maro_model_1"
+        assert reported_events[0]["duration_s"] == 29.2
+        assert reported_events[0]["weight_g"] == 37.8
+        assert reported_events[0]["in_grinder_range"] is True
+        assert hass.states.get("sensor.kitchen_e64_ws_gbs_last_shot_time").state == "29.2"
+
+        # Test manual report_shot, set_gbs_machine_state, abort_shot, Cloud Recipe & Local WSS services
+        resp = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_REPORT_SHOT,
+            {"duration_s": 26.5, "weight_g": 36.0},
+            blocking=True,
+            return_response=True,
+        )
+        assert resp["in_grinder_range"] is True
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_GBS_MACHINE_STATE,
+            {"status": "on", "tank_full": False, "bg_sens_temp": 92.5},
+            blocking=True,
+        )
+        assert hass.states.get("binary_sensor.kitchen_e64_ws_machine_ready_for_gbs").state == "off"
+
+        await hass.services.async_call(DOMAIN, SERVICE_ABORT_SHOT, {}, blocking=True)
+
+        created = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_CREATE_CLOUD_RECIPE,
+            {"name": "Light Roast", "grind_weight_g": 18.0, "coarseness_um": 300},
+            blocking=True,
+            return_response=True,
+        )
+        assert created["recipe"]["cloudRecipeId"] == 503
+
+        assigned = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_ASSIGN_RECIPE_SLOT,
+            {"slot": 2, "cloud_recipe_id": 501},
+            blocking=True,
+            return_response=True,
+        )
+        assert assigned["slots"][0]["slot"] == 2
+
+        wss_resp = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_QUERY_LOCAL_WSS,
+            {"command": "RequestDriverState"},
+            blocking=True,
+            return_response=True,
+        )
+        assert wss_resp["response"]["data"]["ddValueDum"] == 316
+
+        # Test WebSocket API commands powering the Lovelace cards
+        ws_client = await hass_ws_client(hass)
+        await ws_client.send_json({"id": 1, "type": f"{DOMAIN}/get_overview"})
+        ov_msg = await ws_client.receive_json()
+        assert ov_msg["success"] is True
+        assert ov_msg["result"]["paths"]["cloud_connected"] is True
+        assert ov_msg["result"]["paths"]["gbs_server_running"] is True
+        assert ov_msg["result"]["paths"]["local_wss_connected"] is True
+
+        await ws_client.send_json({"id": 2, "type": f"{DOMAIN}/get_grind_history", "limit": 10})
+        hist_msg = await ws_client.receive_json()
+        assert hist_msg["success"] is True
+        assert len(hist_msg["result"]["items"]) == 1
+
+        await ws_client.send_json({"id": 3, "type": f"{DOMAIN}/get_recipes"})
+        rec_msg = await ws_client.receive_json()
+        assert rec_msg["success"] is True
+        assert len(rec_msg["result"]["recipes"]) == 2
+
+        await ws_client.send_json(
+            {"id": 4, "type": f"{DOMAIN}/gbs_report_shot", "duration_s": 27.0, "weight_g": 38.0}
+        )
+        rep_msg = await ws_client.receive_json()
+        assert rep_msg["success"] is True
+        assert rep_msg["result"]["in_grinder_range"] is True
+
+        # Diagnostics must redact secrets & personal identifiers
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        serialized = json.dumps(diag)
+        assert "secret" not in serialized
+        assert "owner-secret" not in serialized
+        assert "barista@example.com" not in serialized
+
+        # Clean unload stops GbS server and removes services
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not hass.services.has_service(DOMAIN, SERVICE_REPORT_SHOT)
+
+
+@pytest.mark.asyncio
+async def test_manifest_translations_and_brand_assets_valid(hass: HomeAssistant) -> None:
+    """Validate manifest key ordering, DE/EN translations JSON, brand PNGs, and frontend JS."""
+    base = Path(__file__).parent.parent / "custom_components" / DOMAIN
+
+    def _read_all() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]:
+        manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+        strings = json.loads((base / "strings.json").read_text(encoding="utf-8"))
+        en = json.loads((base / "translations" / "en.json").read_text(encoding="utf-8"))
+        de = json.loads((base / "translations" / "de.json").read_text(encoding="utf-8"))
+        js = (base / "frontend" / "mahlkoenig-e64-ws-cards.js").read_text(encoding="utf-8")
+        return manifest, strings, en, de, js
+
+    manifest, strings, en, de, js = await hass.async_add_executor_job(_read_all)
+
+    # Hassfest manifest key order: domain, name, then alphabetical
+    keys = list(manifest.keys())
+    assert keys[:2] == ["domain", "name"]
+    assert keys[2:] == sorted(keys[2:])
+    assert "after_dependencies" in manifest
+    assert "dependencies" not in manifest
+
+    # All translation entity keys aligned across strings, en, de
+    assert strings == en
+    assert set(de["entity"].keys()) == set(en["entity"].keys())
+    for platform, items in en["entity"].items():
+        assert set(de["entity"][platform].keys()) == set(items.keys())
+
+    # Brand PNGs exist for HACS brands check
+    for png in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
+        assert (base / "brand" / png).is_file()
+
+    # All 4 Lovelace custom card tags declared
+    for tag in (
+        "mahlkoenig-e64-ws-overview-card",
+        "mahlkoenig-e64-ws-gbs-card",
+        "mahlkoenig-e64-ws-history-card",
+        "mahlkoenig-e64-ws-recipes-card",
+    ):
+        assert tag in js

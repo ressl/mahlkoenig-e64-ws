@@ -1,0 +1,42 @@
+name: Validate Mahlkönig E64 WS (HACS, Hassfest, Tests & Lint)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  tests-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: uv sync --dev
+      - name: Ruff lint
+        run: uv run ruff check custom_components tests
+      - name: Pytest suite
+        run: uv run pytest tests/ -v --cov=custom_components/mahlkoenig_e64_ws
+      - name: Validate frontend JS syntax
+        run: node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-cards.js
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: HACS validation
+        uses: hacs/action@main
+        with:
+          category: integration
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Hassfest validation
+        uses: home-assistant/actions/hassfest@master

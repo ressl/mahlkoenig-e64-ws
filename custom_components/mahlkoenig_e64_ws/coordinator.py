@@ -1,0 +1,669 @@
+"""Unified multi-path DataUpdateCoordinator for Mahlkönig E64 WS.
+
+Coordinates all three stock-firmware communication paths:
+1. Mahlkönig Sync Cloud API (multi-tier fast/medium/slow polling + writes)
+2. Local Grind-by-Sync ('Xenia' M2M HTTP server + MARO Model 1 auto-sync)
+3. Local On-Grinder HTTPS/WSS live telemetry (live burr distance in µm)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import timedelta
+import logging
+import time
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .analytics import (
+    GrindSummary,
+    compute_today_grind_stats,
+    extract_device_status,
+    nested_get,
+    summarize_grind_record,
+)
+from .const import (
+    CONF_BURR_HEALTH_THRESHOLD,
+    CONF_DEVICE_ID,
+    CONF_DEVICE_NAME,
+    CONF_DEVICE_SERIAL,
+    CONF_ENABLE_CLOUD,
+    CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_WSS,
+    CONF_GBS_ACCEPT_BROWSER_HEADERS,
+    CONF_GBS_BIND_HOST,
+    CONF_GBS_FINISHING_HOLD,
+    CONF_GBS_MACHINE_SERIAL,
+    CONF_GBS_PORT,
+    CONF_GBS_SHOT_WINDOW,
+    CONF_MARO_AUTO_SYNC,
+    CONF_SCAN_INTERVAL,
+    CONF_STATS_SCAN_INTERVAL,
+    DEFAULT_BURR_HEALTH_THRESHOLD,
+    DEFAULT_GBS_BIND_HOST,
+    DEFAULT_GBS_FINISHING_HOLD,
+    DEFAULT_GBS_MACHINE_SERIAL,
+    DEFAULT_GBS_PORT,
+    DEFAULT_GBS_SHOT_WINDOW,
+    DEFAULT_MODEL,
+    DEFAULT_SCAN_INTERVAL,
+    DEFAULT_STATS_SCAN_INTERVAL,
+    DOMAIN,
+    EVENT_GBS_BREW_START,
+    EVENT_GBS_GRIND,
+    EVENT_GBS_SHOT_REPORTED,
+    EVENT_MARO_NEW_SHOT,
+    EVENT_NEW_GRIND,
+    RECENT_GRINDS_LIMIT,
+    SLOW_TIER_INTERVAL,
+)
+from .gbs_server import GbsGrindResult, GbsShotRecord, GbsStateMachine, LocalGbsHttpServer
+from .local_wss import E64WsLocalWssClient, LocalWssError, LocalWssSnapshot
+from .sync_api import MahlkoenigApiError, MahlkoenigAuthError, MahlkoenigSyncApiClient
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class E64WsCoordinatorData:
+    """Unified snapshot across Sync Cloud, Local GbS, and Local WSS."""
+
+    # Device identity
+    device_name: str = "Mahlkönig E64 WS"
+    device_id: str | None = None
+    model: str = DEFAULT_MODEL
+    serial: str | None = None
+    hmi_sw_version: str | None = None
+    esp_sw_version: str | None = None
+    bundle_version: str | None = None
+
+    # Path 1: Sync Cloud
+    cloud_enabled: bool = False
+    cloud_connected: bool = False
+    device: dict[str, Any] | None = None
+    device_status: dict[str, Any] = field(default_factory=dict)
+    latest_grind: GrindSummary | None = None
+    recent_grinds: list[dict[str, Any]] = field(default_factory=list)
+    shot_history: list[dict[str, Any]] = field(default_factory=list)
+    grinds_today: int = 0
+    coffee_ground_today_g: float = 0.0
+    quick_stats: dict[str, Any] = field(default_factory=dict)
+    error_events: list[dict[str, Any]] = field(default_factory=list)
+    active_error_count: int = 0
+    last_error_text: str | None = None
+    unread_notifications: int = 0
+    notifications: list[dict[str, Any]] = field(default_factory=list)
+    cloud_recipes: list[dict[str, Any]] = field(default_factory=list)
+    recipe_slots: list[dict[str, Any]] = field(default_factory=list)
+    recipe_threshold: dict[str, Any] | None = None
+    latest_firmware_version: str | None = None
+    latest_firmware_notes: str = ""
+    latest_firmware_url: str | None = None
+
+    # Path 2: Local Grind-by-Sync (Xenia M2M)
+    gbs_enabled: bool = False
+    gbs_server_running: bool = False
+    gbs_server_error: str | None = None
+    gbs_port: int = DEFAULT_GBS_PORT
+    gbs: dict[str, Any] = field(default_factory=dict)
+    last_maro_shot: dict[str, Any] | None = None
+
+    # Path 3: Local On-Grinder HTTPS/WSS
+    local_wss_enabled: bool = False
+    local_wss: LocalWssSnapshot = field(default_factory=LocalWssSnapshot)
+
+
+class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
+    """Coordinate Sync Cloud, Local GbS M2M server, and Local WSS for Mahlkönig E64 WS."""
+
+    config_entry: ConfigEntry
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        config_entry: ConfigEntry,
+        *,
+        sync_api: MahlkoenigSyncApiClient | None = None,
+        local_wss: E64WsLocalWssClient | None = None,
+    ) -> None:
+        scan_interval = int(
+            config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        )
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_{config_entry.entry_id}",
+            update_interval=timedelta(seconds=scan_interval),
+        )
+        self.sync_api = sync_api
+        self.local_wss = local_wss
+
+        self.cloud_enabled = bool(config_entry.data.get(CONF_ENABLE_CLOUD, False)) and sync_api is not None
+        self.gbs_enabled = bool(
+            config_entry.options.get(CONF_ENABLE_GBS, config_entry.data.get(CONF_ENABLE_GBS, False))
+        )
+        self.local_wss_enabled = (
+            bool(config_entry.data.get(CONF_ENABLE_LOCAL_WSS, False)) and local_wss is not None
+        )
+
+        self._stats_interval_s = int(
+            config_entry.options.get(CONF_STATS_SCAN_INTERVAL, DEFAULT_STATS_SCAN_INTERVAL)
+        )
+        self._last_medium_update: float = 0.0
+        self._last_slow_update: float = 0.0
+        self._initialized: bool = False
+        self._last_seen_grind_uuid: str | None = None
+
+        # Runtime settings adjustable via HA Number/Switch/Select entities
+        self.burr_health_threshold: int = int(
+            config_entry.options.get(CONF_BURR_HEALTH_THRESHOLD, DEFAULT_BURR_HEALTH_THRESHOLD)
+        )
+        self.maro_auto_sync: bool = bool(
+            config_entry.options.get(
+                CONF_MARO_AUTO_SYNC, config_entry.data.get(CONF_MARO_AUTO_SYNC, True)
+            )
+        )
+        self._selected_cloud_recipe_id: int | None = None
+        self._last_maro_shot: dict[str, Any] | None = None
+
+        # Local Grind-by-Sync state machine & embedded server
+        finishing_hold = float(
+            config_entry.options.get(
+                CONF_GBS_FINISHING_HOLD,
+                config_entry.data.get(CONF_GBS_FINISHING_HOLD, DEFAULT_GBS_FINISHING_HOLD),
+            )
+        )
+        shot_window = int(
+            config_entry.options.get(
+                CONF_GBS_SHOT_WINDOW,
+                config_entry.data.get(CONF_GBS_SHOT_WINDOW, DEFAULT_GBS_SHOT_WINDOW),
+            )
+        )
+        gbs_serial = str(
+            config_entry.data.get(CONF_GBS_MACHINE_SERIAL, DEFAULT_GBS_MACHINE_SERIAL)
+        )
+        self.gbs_machine = GbsStateMachine(
+            serial=gbs_serial,
+            finishing_hold_s=finishing_hold,
+            shot_window_s=shot_window,
+        )
+        self.gbs_port = int(
+            config_entry.options.get(
+                CONF_GBS_PORT, config_entry.data.get(CONF_GBS_PORT, DEFAULT_GBS_PORT)
+            )
+        )
+        self.gbs_bind_host = str(
+            config_entry.options.get(
+                CONF_GBS_BIND_HOST,
+                config_entry.data.get(CONF_GBS_BIND_HOST, DEFAULT_GBS_BIND_HOST),
+            )
+        )
+        self.gbs_server = LocalGbsHttpServer(
+            self.gbs_machine,
+            bind_host=self.gbs_bind_host,
+            port=self.gbs_port,
+            accept_browser_headers=bool(
+                config_entry.options.get(CONF_GBS_ACCEPT_BROWSER_HEADERS, False)
+            ),
+            on_poll=self._handle_gbs_poll,
+            on_grind_result=self._handle_gbs_grind,
+            on_brew_start=self._handle_gbs_brew_start,
+        )
+        self._last_poll_notify_mono: float = 0.0
+        self._unsub_maro_listener: CALLBACK_TYPE | None = None
+
+    @property
+    def selected_cloud_recipe_id(self) -> int | None:
+        """Return currently selected Cloud Recipe ID (defaults to first available)."""
+        if self._selected_cloud_recipe_id is not None:
+            return self._selected_cloud_recipe_id
+        if self.data and self.data.cloud_recipes:
+            rid = self.data.cloud_recipes[0].get("cloudRecipeId")
+            if isinstance(rid, int):
+                return rid
+        return None
+
+    def set_selected_cloud_recipe_id(self, recipe_id: int | None) -> None:
+        """Select a Cloud Recipe and notify entities."""
+        self._selected_cloud_recipe_id = recipe_id
+        self.async_update_listeners()
+
+    async def async_start_background(self) -> None:
+        """Start the local GbS HTTP server (if enabled) and MARO Model 1 event listener."""
+        if self.gbs_enabled:
+            await self.gbs_server.async_start()
+            self._unsub_maro_listener = self.hass.bus.async_listen(
+                EVENT_MARO_NEW_SHOT, self._handle_maro_new_shot
+            )
+            self._sync_gbs_into_data()
+
+    async def async_stop_background(self) -> None:
+        """Cleanly stop local GbS HTTP server and event subscriptions."""
+        if self._unsub_maro_listener is not None:
+            self._unsub_maro_listener()
+            self._unsub_maro_listener = None
+        await self.gbs_server.async_stop()
+
+    async def async_force_refresh(self, *, include_slow: bool = True) -> None:
+        """Force an immediate non-debounced refresh across all tiers."""
+        self._last_medium_update = 0.0
+        if include_slow:
+            self._last_slow_update = 0.0
+        await self.async_refresh()
+
+    # ── Local GbS Callbacks & MARO Model 1 Closed-Loop Integration ───────────
+
+    @callback
+    def _handle_gbs_poll(self) -> None:
+        """Throttle HA entity pushes on 2 s grinder polls while reacting immediately on state change."""
+        now = time.monotonic()
+        was_connected = bool(self.data and self.data.gbs.get("connected"))
+        prev_phase = self.data.gbs.get("phase") if self.data else None
+        curr_phase = self.gbs_machine.phase(now)
+        if not was_connected or prev_phase != curr_phase or (now - self._last_poll_notify_mono) >= 15.0:
+            self._last_poll_notify_mono = now
+            self._sync_gbs_into_data()
+
+    @callback
+    def _handle_gbs_grind(self, result: GbsGrindResult) -> None:
+        """Handle incoming POST /api/v2/brewratio from E64 WS."""
+        self._sync_gbs_into_data()
+        self.hass.bus.async_fire(
+            EVENT_GBS_GRIND,
+            {
+                "entry_id": self.config_entry.entry_id,
+                "target_weight_g": result.target_weight_g,
+                "filter_id": result.filter_id,
+                "grinder_ip": self.gbs_machine.grinder_ip,
+            },
+        )
+
+    @callback
+    def _handle_gbs_brew_start(self, script_id: int | None) -> None:
+        """Handle incoming POST /api/v2/scripts/execute (knob press on grinder)."""
+        self._sync_gbs_into_data()
+        self.hass.bus.async_fire(
+            EVENT_GBS_BREW_START,
+            {
+                "entry_id": self.config_entry.entry_id,
+                "script_id": script_id,
+                "target_weight_g": (
+                    self.gbs_machine.last_grind_result.target_weight_g
+                    if self.gbs_machine.last_grind_result
+                    else None
+                ),
+                "grinder_ip": self.gbs_machine.grinder_ip,
+            },
+        )
+
+    @callback
+    def _handle_maro_new_shot(self, event: Event) -> None:
+        """Automatically feed MARO Model 1 shot duration & yield to the E64 WS GbS server."""
+        payload = dict(event.data or {})
+        self._last_maro_shot = payload
+        if not self.gbs_enabled or not self.maro_auto_sync:
+            self._sync_gbs_into_data()
+            return
+
+        duration_s = payload.get("duration_s")
+        yield_g = payload.get("yield_g")
+        if not isinstance(duration_s, (int, float)) or not isinstance(yield_g, (int, float)):
+            _LOGGER.debug("Ignoring maro_model_1_new_shot without numeric duration_s/yield_g")
+            self._sync_gbs_into_data()
+            return
+
+        if self.gbs_machine.phase() != "running":
+            _LOGGER.debug(
+                "Received maro_model_1_new_shot (%.1fs, %.1fg) while GbS phase is '%s' "
+                "(grinder knob not pressed); storing as latest MARO shot",
+                duration_s,
+                yield_g,
+                self.gbs_machine.phase(),
+            )
+            self._sync_gbs_into_data()
+            return
+
+        self.report_gbs_shot(
+            duration_s=float(duration_s),
+            weight_g=float(yield_g),
+            aborted=False,
+            source="maro_model_1",
+        )
+
+    def report_gbs_shot(
+        self,
+        *,
+        duration_s: float,
+        weight_g: float,
+        aborted: bool = False,
+        source: str = "manual",
+    ) -> GbsShotRecord:
+        """Report a shot result into the local GbS state machine and notify HA."""
+        record = self.gbs_machine.report_shot(
+            duration_s=duration_s,
+            weight_g=weight_g,
+            aborted=aborted,
+            source=source,
+        )
+        self._sync_gbs_into_data()
+        self.hass.bus.async_fire(
+            EVENT_GBS_SHOT_REPORTED,
+            {
+                "entry_id": self.config_entry.entry_id,
+                "duration_s": round(record.duration_ms / 1000.0, 1),
+                "weight_g": record.weight_g,
+                "aborted": record.aborted,
+                "in_grinder_range": record.in_grinder_range,
+                "source": record.source,
+                "target_weight_g": record.target_weight_g,
+            },
+        )
+        return record
+
+    def abort_gbs_shot(self, *, source: str = "user_abort") -> GbsShotRecord:
+        """Abort the active GbS shot so the grinder skips burr adjustment."""
+        record = self.gbs_machine.abort_shot(source=source)
+        self._sync_gbs_into_data()
+        return record
+
+    def arm_gbs_shot(self) -> None:
+        """Manually arm a GbS shot (equivalent to pressing the rotary knob)."""
+        self.gbs_machine.on_start_request(script_id=9)
+        self._sync_gbs_into_data()
+
+    def _sync_gbs_into_data(self) -> None:
+        """Push the live GbS state snapshot into coordinator.data and update listeners."""
+        if self.data is None:
+            return
+        self.data.gbs_enabled = self.gbs_enabled
+        self.data.gbs_server_running = self.gbs_server.running
+        self.data.gbs_server_error = self.gbs_server.last_error
+        self.data.gbs_port = self.gbs_port
+        self.data.gbs = self.gbs_machine.snapshot()
+        self.data.last_maro_shot = self._last_maro_shot
+        self.async_update_listeners()
+
+    # ── Periodic Coordinator Poll ────────────────────────────────────────────
+
+    async def _async_update_data(self) -> E64WsCoordinatorData:
+        """Fetch latest state from Sync Cloud, Local WSS, and Local GbS state machine."""
+        prev = self.data or E64WsCoordinatorData(
+            device_name=str(self.config_entry.data.get(CONF_DEVICE_NAME) or "Mahlkönig E64 WS"),
+            device_id=self.config_entry.data.get(CONF_DEVICE_ID),
+            serial=self.config_entry.data.get(CONF_DEVICE_SERIAL),
+        )
+        now = time.monotonic()
+
+        data = E64WsCoordinatorData(
+            device_name=prev.device_name,
+            device_id=prev.device_id,
+            model=prev.model,
+            serial=prev.serial,
+            hmi_sw_version=prev.hmi_sw_version,
+            esp_sw_version=prev.esp_sw_version,
+            bundle_version=prev.bundle_version,
+            cloud_enabled=self.cloud_enabled,
+            cloud_connected=prev.cloud_connected,
+            device=prev.device,
+            device_status=dict(prev.device_status),
+            latest_grind=prev.latest_grind,
+            recent_grinds=list(prev.recent_grinds),
+            shot_history=list(prev.shot_history),
+            grinds_today=prev.grinds_today,
+            coffee_ground_today_g=prev.coffee_ground_today_g,
+            quick_stats=dict(prev.quick_stats),
+            error_events=list(prev.error_events),
+            active_error_count=prev.active_error_count,
+            last_error_text=prev.last_error_text,
+            unread_notifications=prev.unread_notifications,
+            notifications=list(prev.notifications),
+            cloud_recipes=list(prev.cloud_recipes),
+            recipe_slots=list(prev.recipe_slots),
+            recipe_threshold=prev.recipe_threshold,
+            latest_firmware_version=prev.latest_firmware_version,
+            latest_firmware_notes=prev.latest_firmware_notes,
+            latest_firmware_url=prev.latest_firmware_url,
+            gbs_enabled=self.gbs_enabled,
+            gbs_server_running=self.gbs_server.running,
+            gbs_server_error=self.gbs_server.last_error,
+            gbs_port=self.gbs_port,
+            gbs=self.gbs_machine.snapshot(),
+            last_maro_shot=self._last_maro_shot,
+            local_wss_enabled=self.local_wss_enabled,
+            local_wss=prev.local_wss,
+        )
+
+        # ── Path 1: Mahlkönig Sync Cloud ─────────────────────────────────────
+        if self.cloud_enabled and self.sync_api is not None:
+            await self._async_poll_cloud(data, now)
+
+        # ── Path 3: Local On-Grinder HTTPS/WSS ───────────────────────────────
+        if self.local_wss_enabled and self.local_wss is not None:
+            await self._async_poll_local_wss(data)
+
+        self._initialized = True
+        return data
+
+    async def _async_poll_cloud(self, data: E64WsCoordinatorData, now: float) -> None:
+        """Poll Sync Cloud across fast, medium, and slow tiers."""
+        assert self.sync_api is not None
+        try:
+            devices = await self.sync_api.async_get_devices()
+            grinds = await self.sync_api.async_get_grind_events(limit=RECENT_GRINDS_LIMIT)
+            shot_history: list[dict[str, Any]] = []
+            try:
+                shot_history = await self.sync_api.async_get_shot_history(limit=RECENT_GRINDS_LIMIT)
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("Sync shot-history poll skipped: %s", err)
+        except MahlkoenigAuthError as err:
+            raise ConfigEntryAuthFailed(f"Mahlkönig Sync authentication failed: {err}") from err
+        except MahlkoenigApiError as err:
+            data.cloud_connected = False
+            # If Cloud is the only active path, surface UpdateFailed cleanly
+            if not self.gbs_enabled and not self.local_wss_enabled:
+                raise UpdateFailed(f"Mahlkönig Sync Cloud error: {err}") from err
+            _LOGGER.warning("Mahlkönig Sync Cloud temporarily unavailable: %s", err)
+            return
+
+        data.cloud_connected = True
+        selected_device = self._pick_device(devices)
+        data.device = selected_device
+        if selected_device:
+            data.device_id = str(selected_device.get("deviceId") or data.device_id or "") or None
+            if data.device_id and not self.sync_api.device_id:
+                self.sync_api.device_id = data.device_id
+            data.model = str(selected_device.get("type") or data.model or DEFAULT_MODEL)
+            data.serial = str(selected_device.get("serial") or data.serial or "") or None
+            if selected_device.get("name"):
+                data.device_name = str(selected_device["name"])
+
+        latest_status_entity: dict[str, Any] | None = None
+        if not nested_get(selected_device, "status.status"):
+            try:
+                latest_status_entity = await self.sync_api.async_get_latest_device_status(
+                    data.device_id
+                )
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("Device status fallback skipped: %s", err)
+
+        status = extract_device_status(selected_device, latest_status_entity)
+        data.device_status = status
+        if status.get("hmiSwVersion"):
+            data.hmi_sw_version = str(status["hmiSwVersion"])
+        if status.get("espSwVersion"):
+            data.esp_sw_version = str(status["espSwVersion"])
+        if status.get("bundleVersion"):
+            data.bundle_version = str(status["bundleVersion"])
+
+        # Correlate latest grind with matching Sync Scale brew record (by eventUuid or latest)
+        data.recent_grinds = grinds
+        data.shot_history = shot_history
+        brew_by_grind_uuid: dict[str, dict[str, Any]] = {}
+        for sh in shot_history:
+            g = sh.get("grind") if isinstance(sh.get("grind"), dict) else None
+            b = sh.get("brew") if isinstance(sh.get("brew"), dict) else None
+            if g and b and g.get("eventUuid"):
+                brew_by_grind_uuid[str(g["eventUuid"])] = b
+
+        latest_grind_raw = grinds[0] if grinds else None
+        latest_brew_raw: dict[str, Any] | None = None
+        if latest_grind_raw and latest_grind_raw.get("eventUuid"):
+            latest_brew_raw = brew_by_grind_uuid.get(str(latest_grind_raw["eventUuid"]))
+        if latest_grind_raw is None and shot_history:
+            latest_grind_raw = shot_history[0].get("grind")
+            latest_brew_raw = shot_history[0].get("brew")
+        elif latest_brew_raw is None and shot_history and isinstance(shot_history[0].get("brew"), dict):
+            # Keep the most recent Sync Scale brew if present for same shot or fallback
+            sh0_grind = shot_history[0].get("grind")
+            if not sh0_grind or sh0_grind.get("eventUuid") == (latest_grind_raw or {}).get("eventUuid"):
+                latest_brew_raw = shot_history[0].get("brew")
+
+        data.latest_grind = summarize_grind_record(latest_grind_raw, latest_brew_raw)
+
+        # Compute today's grind totals in local HA timezone
+        grinds_for_today = grinds or [
+            sh["grind"] for sh in shot_history if isinstance(sh.get("grind"), dict)
+        ]
+        data.grinds_today, data.coffee_ground_today_g = compute_today_grind_stats(grinds_for_today)
+
+        # Fire mahlkoenig_e64_ws_new_grind on newly detected cloud grinds (not on initial boot)
+        new_uuid = data.latest_grind.event_uuid if data.latest_grind else None
+        if new_uuid:
+            if self._initialized and self._last_seen_grind_uuid and new_uuid != self._last_seen_grind_uuid:
+                self._fire_new_grind_event(data.latest_grind)
+            self._last_seen_grind_uuid = new_uuid
+
+        # Medium tier: errors, store quick-stats, notifications
+        if not self._initialized or (now - self._last_medium_update) >= self._stats_interval_s:
+            await self._async_poll_cloud_medium(data)
+            self._last_medium_update = now
+
+        # Slow tier: cloud recipes, device recipe slots, thresholds, firmware
+        if not self._initialized or (now - self._last_slow_update) >= SLOW_TIER_INTERVAL:
+            await self._async_poll_cloud_slow(data)
+            self._last_slow_update = now
+
+    async def _async_poll_cloud_medium(self, data: E64WsCoordinatorData) -> None:
+        assert self.sync_api is not None
+        try:
+            errors = await self.sync_api.async_get_error_events(limit=20)
+            data.error_events = errors
+            active = [e for e in errors if not e.get("cleared")]
+            data.active_error_count = len(active)
+            if errors:
+                first = active[0] if active else errors[0]
+                trans = first.get("translation") if isinstance(first.get("translation"), dict) else {}
+                data.last_error_text = (
+                    trans.get("text")
+                    or trans.get("title")
+                    or first.get("name")
+                    or nested_get(first, "payload.code")
+                )
+            else:
+                data.last_error_text = None
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync error-events poll skipped: %s", err)
+
+        try:
+            quick = await self.sync_api.async_get_quick_stats()
+            if quick:
+                data.quick_stats = quick
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync quick-stats poll skipped: %s", err)
+
+        try:
+            data.unread_notifications = await self.sync_api.async_get_unread_notification_count()
+            data.notifications = await self.sync_api.async_get_notifications(unread_only=True, limit=15)
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync notifications poll skipped: %s", err)
+
+    async def _async_poll_cloud_slow(self, data: E64WsCoordinatorData) -> None:
+        assert self.sync_api is not None
+        try:
+            data.cloud_recipes = await self.sync_api.async_get_cloud_recipes()
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync cloud-recipes poll skipped: %s", err)
+
+        if data.device_id:
+            try:
+                data.recipe_slots = await self.sync_api.async_get_device_recipe_slots(data.device_id)
+            except MahlkoenigApiError as err:
+                _LOGGER.debug("Sync recipe-slots poll skipped: %s", err)
+
+        try:
+            data.recipe_threshold = await self.sync_api.async_get_recipe_threshold()
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync recipe-threshold poll skipped: %s", err)
+
+        try:
+            releases = await self.sync_api.async_get_firmware_releases(device_type=data.model)
+            if releases:
+                latest = releases[0]
+                data.latest_firmware_version = (
+                    latest.get("versionText") or str(latest.get("version") or "")
+                ) or None
+                data.latest_firmware_notes = str(latest.get("notes") or "")
+                data.latest_firmware_url = latest.get("downloadUrl")
+        except MahlkoenigApiError as err:
+            _LOGGER.debug("Sync firmware poll skipped: %s", err)
+
+    async def _async_poll_local_wss(self, data: E64WsCoordinatorData) -> None:
+        assert self.local_wss is not None
+        try:
+            snap = await self.local_wss.async_fetch_snapshot(include_config=not self._initialized)
+            data.local_wss = snap
+            # Enrich identity from RequestNachineInfo if Cloud is disabled
+            mi = snap.machine_info.get("data") if isinstance(snap.machine_info.get("data"), dict) else snap.machine_info
+            if isinstance(mi, dict):
+                if not data.serial and mi.get("serial"):
+                    data.serial = str(mi["serial"])
+                if not data.hmi_sw_version and mi.get("swVersion"):
+                    data.hmi_sw_version = str(mi["swVersion"])
+        except LocalWssError as err:
+            data.local_wss = LocalWssSnapshot(connected=False, last_error=str(err))
+            if not self.cloud_enabled and not self.gbs_enabled:
+                raise UpdateFailed(f"Local E64 WS WSS error: {err}") from err
+            _LOGGER.debug("Local E64 WS WSS unreachable: %s", err)
+
+    def _pick_device(self, devices: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not devices:
+            return None
+        target_id = self.config_entry.data.get(CONF_DEVICE_ID)
+        if target_id:
+            for dev in devices:
+                if str(dev.get("deviceId")) == str(target_id):
+                    return dev
+        # Prefer an E64 grinder over a scale if multiple devices exist in the store
+        for dev in devices:
+            dtype = str(dev.get("type") or "").upper()
+            if "E64" in dtype or "E65" in dtype or "E80" in dtype:
+                return dev
+        return devices[0]
+
+    def _fire_new_grind_event(self, summary: GrindSummary | None) -> None:
+        if summary is None:
+            return
+        self.hass.bus.async_fire(
+            EVENT_NEW_GRIND,
+            {
+                "entry_id": self.config_entry.entry_id,
+                "event_uuid": summary.event_uuid,
+                "dose_g": summary.dose_g,
+                "dose_target_g": summary.dose_target_g,
+                "grind_setting_um": summary.grind_setting_um,
+                "grind_setting_target_um": summary.grind_setting_target_um,
+                "grind_time_s": summary.grind_time_s,
+                "recipe_index": summary.recipe_index,
+                "recipe_mode": summary.recipe_mode,
+                "yield_g": summary.yield_g,
+                "shot_time_s": summary.shot_time_s,
+                "brew_ratio": summary.brew_ratio,
+                "shot_quality": summary.shot_quality_overall,
+                "successful": summary.successful,
+            },
+        )

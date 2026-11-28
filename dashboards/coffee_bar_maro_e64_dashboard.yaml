@@ -1,0 +1,27 @@
+title: Espresso Bar (MARO Model 1 + Mahlkönig E64 WS)
+views:
+  - title: Barista Cockpit
+    path: cockpit
+    icon: mdi:coffee-maker
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:mahlkoenig-e64-ws-overview-card
+            title: Mahlkönig E64 WS
+          - type: custom:mahlkoenig-e64-ws-gbs-card
+            title: Closed-Loop Grind-by-Sync (MARO ↔ E64 WS)
+          - type: custom:mahlkoenig-e64-ws-history-card
+            title: Mahlgrad-Verlauf (µm)
+            limit: 10
+      - type: grid
+        cards:
+          - type: custom:maro-shot-curve-card
+            title: MARO Model 1 — Letzter Shot
+          - type: custom:maro-analytics-card
+            title: MARO Shot-Analyse & Mahlgrad-Feedback
+          - type: custom:maro-rankings-card
+            title: Top Kaffees & Profile
+          - type: custom:mahlkoenig-e64-ws-recipes-card
+            title: Mahlkönig Sync Rezepte

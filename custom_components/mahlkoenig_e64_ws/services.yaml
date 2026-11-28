@@ -1,0 +1,325 @@
+force_refresh:
+  name: Force refresh
+  description: Immediately refresh Mahlkönig Sync Cloud and Local WSS data.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple E64 WS grinders are configured.
+      selector:
+        text:
+    include_slow:
+      name: Include slow tier
+      description: Also refresh Cloud Recipes, device slots, thresholds, and firmware releases.
+      default: true
+      selector:
+        boolean:
+
+report_shot:
+  name: Report shot to Grind-by-Sync
+  description: Send measured extraction duration and yield weight to the local GbS ('Xenia') server so the E64 WS automatically adjusts its burrs.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    duration_s:
+      name: Shot duration (s)
+      description: Measured extraction time in seconds (E64 WS adjusts for shots > 10 s and <= 80 s).
+      required: true
+      example: 28.5
+      selector:
+        number:
+          min: 0
+          max: 600
+          step: 0.1
+          unit_of_measurement: s
+    weight_g:
+      name: Yield weight (g)
+      description: Measured beverage weight in the cup in grams.
+      required: true
+      example: 38.0
+      selector:
+        number:
+          min: 0
+          max: 500
+          step: 0.1
+          unit_of_measurement: g
+    aborted:
+      name: Aborted
+      description: Mark the shot as user-aborted so the grinder skips burr adjustment.
+      default: false
+      selector:
+        boolean:
+    source:
+      name: Source label
+      description: Optional label for the shot log (e.g. maro_model_1, manual, scale).
+      default: service
+      selector:
+        text:
+
+abort_shot:
+  name: Abort Grind-by-Sync shot
+  description: Abort an active GbS shot (MA_EXTRACTION_STATUS=2) so the E64 WS skips burr adjustment.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+
+arm_shot:
+  name: Arm Grind-by-Sync shot
+  description: Manually enter ACTIVE SERVING state (equivalent to pressing the grinder rotary knob).
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+
+set_gbs_machine_state:
+  name: Set emulated Xenia machine state
+  description: Mirror your espresso machine's status, temperature, and tank state onto the E64 WS display.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    status:
+      name: Machine status
+      selector:
+        select:
+          options:
+            - "on"
+            - "off"
+            - eco
+            - testing
+            - fault
+    tank_full:
+      name: Water tank full
+      selector:
+        boolean:
+    bg_sens_temp:
+      name: Brew group temperature (°C)
+      selector:
+        number:
+          min: 0
+          max: 130
+          step: 0.5
+          unit_of_measurement: "°C"
+    bg_set_temp:
+      name: Brew group target temperature (°C)
+      selector:
+        number:
+          min: 60
+          max: 110
+          step: 0.5
+          unit_of_measurement: "°C"
+
+create_cloud_recipe:
+  name: Create Cloud Recipe
+  description: Create a new Mahlkönig Sync Cloud recipe.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    name:
+      name: Recipe name
+      required: true
+      example: "House Espresso"
+      selector:
+        text:
+    bean:
+      name: Coffee bean
+      example: "Ethiopia Guji"
+      selector:
+        text:
+    mode:
+      name: Recipe mode
+      example: "GBS"
+      selector:
+        text:
+    grind_weight_g:
+      name: Dose weight (g)
+      example: 18.0
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    coarseness_um:
+      name: Burr coarseness (µm)
+      example: 320
+      selector:
+        number:
+          min: 50
+          max: 2000
+          step: 1
+          unit_of_measurement: "µm"
+    brew_weight_g:
+      name: Target brew weight (g)
+      example: 38.0
+      selector:
+        number:
+          min: 5
+          max: 500
+          step: 0.5
+          unit_of_measurement: g
+    brew_time_s:
+      name: Target brew time (s)
+      example: 28.0
+      selector:
+        number:
+          min: 5
+          max: 120
+          step: 0.5
+          unit_of_measurement: s
+    brew_temperature_c:
+      name: Brew temperature (°C)
+      example: 93
+      selector:
+        number:
+          min: 70
+          max: 100
+          step: 1
+          unit_of_measurement: "°C"
+
+update_cloud_recipe:
+  name: Update Cloud Recipe
+  description: Update an existing Mahlkönig Sync Cloud recipe by ID.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    cloud_recipe_id:
+      name: Cloud recipe ID
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 99999999
+          mode: box
+    name:
+      name: Recipe name
+      selector:
+        text:
+    bean:
+      name: Coffee bean
+      selector:
+        text:
+    grind_weight_g:
+      name: Dose weight (g)
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    coarseness_um:
+      name: Burr coarseness (µm)
+      selector:
+        number:
+          min: 50
+          max: 2000
+          step: 1
+          unit_of_measurement: "µm"
+    brew_weight_g:
+      name: Target brew weight (g)
+      selector:
+        number:
+          min: 5
+          max: 500
+          step: 0.5
+          unit_of_measurement: g
+    brew_time_s:
+      name: Target brew time (s)
+      selector:
+        number:
+          min: 5
+          max: 120
+          step: 0.5
+          unit_of_measurement: s
+
+assign_recipe_slot:
+  name: Assign recipe to grinder slot
+  description: Assign a Mahlkönig Sync Cloud recipe to a specific recipe slot on the E64 WS.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    slot:
+      name: Grinder slot
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 12
+          mode: box
+    cloud_recipe_id:
+      name: Cloud recipe ID
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 99999999
+          mode: box
+
+update_recipe_thresholds:
+  name: Update recipe quality thresholds
+  description: Update Mahlkönig Sync shot-quality tolerance bands (brewTime, grindTime, grindWeight).
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    brew_time:
+      name: Brew time thresholds (ms)
+      example: [2000, 4000]
+      selector:
+        object:
+    grind_time:
+      name: Grind time thresholds (ms)
+      example: [500, 1000]
+      selector:
+        object:
+    grind_weight:
+      name: Grind weight thresholds (mg)
+      example: [200, 500]
+      selector:
+        object:
+
+mark_notifications_read:
+  name: Mark notifications read
+  description: Mark specific or all unread Mahlkönig Sync notifications as read.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    notification_ids:
+      name: Notification IDs
+      description: Optional list of IDs; omit to mark all currently unread notifications read.
+      selector:
+        object:
+
+query_local_wss:
+  name: Query local grinder WSS
+  description: Execute an official read-only local WSS query directly on the E64 WS over LAN.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    command:
+      name: Read-only WSS command
+      required: true
+      default: RequestDriverState
+      selector:
+        select:
+          options:
+            - RequestDriverState
+            - RequestDriverConfig
+            - RequestNachineInfo

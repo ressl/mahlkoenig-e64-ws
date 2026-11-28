@@ -1,0 +1,128 @@
+"""Constants for the Mahlkönig E64 WS integration."""
+
+from __future__ import annotations
+
+DOMAIN = "mahlkoenig_e64_ws"
+VERSION = "1.0.0"
+MANUFACTURER = "Mahlkönig"
+DEFAULT_MODEL = "E64 WS"
+
+# Frontend Lovelace custom cards
+FRONTEND_URL_BASE = "/mahlkoenig_e64_ws"
+FRONTEND_CARD_FILENAME = "mahlkoenig-e64-ws-cards.js"
+FRONTEND_CARD_URL = f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
+
+# Mahlkönig Sync Cloud API (official OpenAPI endpoints)
+CLOUD_BASE_URL = "https://sync.mahlkoenig.com"
+CLOUD_AUTH_TOKEN_PATH = "/api/security-service/auth/token"
+CLOUD_AUTH_REFRESH_PATH = "/api/security-service/auth/refresh"
+CLOUD_AUTH_ACCOUNT_PATH = "/api/security-service/auth/account"
+
+CLOUD_DASHBOARD_STORES_MANAGED_PATH = "/api/dashboard-service/store/query-managed"
+CLOUD_DASHBOARD_STORES_PATH = "/api/dashboard-service/store/query"
+CLOUD_DASHBOARD_SHOT_HISTORY_PATH = "/api/dashboard-service/shot-history/query"
+
+CLOUD_ADMIN_MY_PROFILE_PATH = "/api/admin-service/profile/my-profile"
+CLOUD_ADMIN_STORES_MANAGED_PATH = "/api/admin-service/store/query-managed"
+CLOUD_ADMIN_DEVICES_PATH = "/api/admin-service/device/query"
+CLOUD_ADMIN_GRIND_EVENTS_PATH = "/api/admin-service/event/grind-event/query"
+CLOUD_ADMIN_BREW_EVENTS_PATH = "/api/admin-service/event/brew-event/query"
+CLOUD_ADMIN_DEVICE_STATUS_PATH = "/api/admin-service/event/device-status/query"
+CLOUD_ADMIN_DEVICE_SETTINGS_PATH = "/api/admin-service/event/device-settings/query"
+CLOUD_ADMIN_ERROR_EVENTS_PATH = "/api/admin-service/event/error-event/query"
+CLOUD_ADMIN_QUICK_STATS_PATH = "/api/admin-service/stats/store/quick-stats"
+CLOUD_ADMIN_GRIND_REPORT_PATH = "/api/admin-service/report/grind-count-report"
+CLOUD_ADMIN_RECIPES_QUERY_PATH = "/api/admin-service/cloud-recipe/query"
+CLOUD_ADMIN_RECIPES_CREATE_PATH = "/api/admin-service/cloud-recipe/create"
+CLOUD_ADMIN_RECIPES_MERGE_PATH = "/api/admin-service/cloud-recipe/merge"
+CLOUD_ADMIN_RECIPE_SLOTS_FIND_PATH = "/api/admin-service/cloud-recipe-slot/find-device-slots"
+CLOUD_ADMIN_RECIPE_SLOTS_PUT_PATH = "/api/admin-service/cloud-recipe-slot/put-many"
+CLOUD_ADMIN_RECIPE_THRESHOLD_GET_PATH = "/api/admin-service/recipe-threshold/"
+CLOUD_ADMIN_RECIPE_THRESHOLD_PUT_PATH = "/api/admin-service/recipe-threshold/put"
+CLOUD_ADMIN_FIRMWARE_QUERY_PATH = "/api/admin-service/firmware/query"
+CLOUD_ADMIN_NOTIF_UNREAD_PATH = "/api/admin-service/notification/unreadCount"
+CLOUD_ADMIN_NOTIF_QUERY_PATH = "/api/admin-service/notification/query"
+CLOUD_ADMIN_NOTIF_MARK_READ_PATH = "/api/admin-service/notification/markRead"
+
+CLOUD_TOKEN_TTL_S = 480  # tokens live ~600s; re-authenticate cleanly before expiry
+CLOUD_LOOKBACK_DAYS = 14
+RECENT_GRINDS_LIMIT = 30
+
+# Local Grind-by-Sync (Xenia M2M HTTP protocol on LAN)
+GBS_PATH_MACHINE = "/api/v2/machine"
+GBS_PATH_MAKO = "/api/v2/mako"
+GBS_PATH_BREWRATIO = "/api/v2/brewratio"
+GBS_PATH_SCRIPTS_EXECUTE = "/api/v2/scripts/execute"
+
+GBS_POLL_INTERVAL_S = 2.0
+GBS_CONNECTED_TIMEOUT_S = 10.0
+GBS_MIN_EXTRACTION_TIME_MS = 10_000
+GBS_MAX_EXTRACTION_TIME_MS = 80_000
+GBS_MAX_BODY_BYTES = 4096
+GBS_EXTRACTION_STATUS_IDLE = 0
+GBS_EXTRACTION_STATUS_BREWING = 1
+GBS_EXTRACTION_STATUS_USER_ABORT = 2
+GBS_EXTRACTION_STATUS_FINISHED = 1
+GBS_HEATED_TOLERANCE_C = 2.0
+GBS_TANK_LEVEL_FULL = 1
+GBS_TANK_LEVEL_EMPTY = 0
+
+# Local On-Grinder HTTPS / WSS Live Telemetry
+LOCAL_WSS_DEFAULT_PORT = 9997
+LOCAL_LOGIN_PATH = "/rest_api/login"
+LOCAL_DEFAULT_ROLE = "Owner"
+LOCAL_READ_ONLY_COMMANDS = (
+    "RequestDriverState",
+    "RequestDriverConfig",
+    "RequestNachineInfo",
+)
+
+# Config entry keys
+CONF_ENABLE_CLOUD = "enable_cloud"
+CONF_CLOUD_USERNAME = "cloud_username"
+CONF_CLOUD_PASSWORD = "cloud_password"
+CONF_STORE_ID = "store_id"
+CONF_STORE_NAME = "store_name"
+CONF_COMPANY_ID = "company_id"
+CONF_DEVICE_ID = "device_id"
+CONF_DEVICE_SERIAL = "device_serial"
+CONF_DEVICE_NAME = "device_name"
+
+CONF_ENABLE_GBS = "enable_gbs"
+CONF_GBS_BIND_HOST = "gbs_bind_host"
+CONF_GBS_PORT = "gbs_port"
+CONF_GBS_FINISHING_HOLD = "gbs_finishing_hold"
+CONF_GBS_SHOT_WINDOW = "gbs_shot_window"
+CONF_GBS_MACHINE_SERIAL = "gbs_machine_serial"
+CONF_GBS_ACCEPT_BROWSER_HEADERS = "gbs_accept_browser_headers"
+CONF_MARO_AUTO_SYNC = "maro_auto_sync"
+
+CONF_ENABLE_LOCAL_WSS = "enable_local_wss"
+CONF_LOCAL_HOST = "local_host"
+CONF_LOCAL_WSS_PORT = "local_wss_port"
+CONF_LOCAL_ROLE = "local_role"
+CONF_LOCAL_PASSWORD = "local_password"
+CONF_LOCAL_VERIFY_SSL = "local_verify_ssl"
+
+# Polling & threshold options
+CONF_SCAN_INTERVAL = "scan_interval"
+CONF_STATS_SCAN_INTERVAL = "stats_scan_interval"
+CONF_BURR_HEALTH_THRESHOLD = "burr_health_threshold"
+
+DEFAULT_SCAN_INTERVAL = 60
+DEFAULT_STATS_SCAN_INTERVAL = 300
+SLOW_TIER_INTERVAL = 1800
+
+DEFAULT_GBS_BIND_HOST = "0.0.0.0"
+DEFAULT_GBS_PORT = 80
+DEFAULT_GBS_FINISHING_HOLD = 6.0
+DEFAULT_GBS_SHOT_WINDOW = 180
+DEFAULT_GBS_MACHINE_SERIAL = "0000000000"
+DEFAULT_BURR_HEALTH_THRESHOLD = 15
+
+# Home Assistant events
+EVENT_NEW_GRIND = f"{DOMAIN}_new_grind"
+EVENT_GBS_GRIND = f"{DOMAIN}_gbs_grind"
+EVENT_GBS_BREW_START = f"{DOMAIN}_gbs_brew_start"
+EVENT_GBS_SHOT_REPORTED = f"{DOMAIN}_gbs_shot_reported"
+EVENT_MARO_NEW_SHOT = "maro_model_1_new_shot"

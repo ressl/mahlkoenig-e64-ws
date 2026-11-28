@@ -1,0 +1,171 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mahlkönig E64 WS — Choose Communication Paths",
+        "description": "Enable any combination of the three official stock-firmware paths: Mahlkönig Sync Cloud (telemetry, burr health, cloud recipes), Local Grind-by-Sync ('Xenia' M2M server for automatic burr adjustment & MARO Model 1 Auto-Sync), and Local On-Grinder WSS (live burr µm over LAN).",
+        "data": {
+          "device_name": "Grinder Name",
+          "enable_cloud": "Enable Mahlkönig Sync Cloud API (sync.mahlkoenig.com)",
+          "enable_gbs": "Enable Local Grind-by-Sync ('Xenia' M2M HTTP Server + MARO Auto-Sync)",
+          "enable_local_wss": "Enable Local On-Grinder Live WSS (requires Owner password on grinder)"
+        }
+      },
+      "cloud": {
+        "title": "Mahlkönig Sync Cloud Login",
+        "description": "Sign in with your Mahlkönig Sync account. Store ID and grinder are discovered automatically — leave Store ID empty unless you want to override it manually.",
+        "data": {
+          "cloud_username": "Sync Account Email",
+          "cloud_password": "Sync Account Password",
+          "store_id": "Store ID (optional — auto-discovered if blank)"
+        }
+      },
+      "cloud_select": {
+        "title": "Select Store & Grinder",
+        "description": "Multiple stores or grinders were found on your Mahlkönig Sync account. Choose which one to monitor.",
+        "data": {
+          "store_id": "Store",
+          "device_id": "Grinder"
+        }
+      },
+      "gbs": {
+        "title": "Local Grind-by-Sync ('Xenia' M2M Server)",
+        "description": "On your E64 WS open Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host and enter Home Assistant's LAN IP address. The grinder polls port 80 every 2 seconds. Enable MARO Auto-Sync to feed MARO Model 1 shots automatically.",
+        "data": {
+          "gbs_bind_host": "Bind Host",
+          "gbs_port": "HTTP Port (E64 WS defaults to 80)",
+          "maro_auto_sync": "Auto-Sync shots from MARO Model 1 (maro_model_1_new_shot)",
+          "gbs_finishing_hold": "Finishing hold duration (s)",
+          "gbs_shot_window": "Shot timeout window (s, 0 = unlimited)",
+          "gbs_machine_serial": "Emulated machine serial (MA_SN)"
+        }
+      },
+      "local_wss": {
+        "title": "Local On-Grinder HTTPS / WSS Live Telemetry",
+        "description": "Connect directly to your E64 WS over LAN for live micrometer burr distance (µm). Requires an Owner password set on the grinder's local settings.",
+        "data": {
+          "local_host": "Grinder IP Address / Hostname",
+          "local_wss_port": "WSS Port (default 9997)",
+          "local_role": "Login Role (default Owner)",
+          "local_password": "Owner Password",
+          "local_verify_ssl": "Verify TLS Certificate (disable for stock self-signed cert)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Mahlkönig Sync Cloud",
+        "description": "Enter the updated Mahlkönig Sync password for {username}.",
+        "data": {
+          "cloud_password": "Sync Account Password"
+        }
+      }
+    },
+    "error": {
+      "no_mode_selected": "Enable at least one communication path (Sync Cloud, Local GbS, or Local WSS).",
+      "invalid_auth": "Invalid Mahlkönig Sync email or password.",
+      "cannot_connect": "Could not reach sync.mahlkoenig.com. Please check internet connectivity.",
+      "invalid_store_id": "Store ID must be a positive integer.",
+      "invalid_local_auth": "Local grinder login failed. Verify the Owner password set on your E64 WS.",
+      "cannot_connect_local": "Could not connect to the E64 WS over LAN HTTPS/WSS. Check IP address and Wi-Fi."
+    },
+    "abort": {
+      "already_configured": "This Mahlkönig E64 WS is already configured.",
+      "reauth_successful": "Re-authentication with Mahlkönig Sync succeeded."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mahlkönig E64 WS Options",
+        "description": "Adjust polling intervals, burr wear alert threshold, local Grind-by-Sync server settings, and MARO Model 1 Auto-Sync.",
+        "data": {
+          "scan_interval": "Fast poll interval (seconds)",
+          "stats_scan_interval": "Stats & errors poll interval (seconds)",
+          "burr_health_threshold": "Burr health warning threshold (%)",
+          "enable_gbs": "Enable Local Grind-by-Sync ('Xenia' M2M) Server",
+          "gbs_port": "Local GbS HTTP Port",
+          "maro_auto_sync": "Auto-Sync MARO Model 1 shots to E64 WS",
+          "gbs_finishing_hold": "GbS finishing hold (seconds)",
+          "gbs_shot_window": "GbS shot window timeout (seconds, 0 = unlimited)",
+          "gbs_accept_browser_headers": "Allow browser Origin/Sec-Fetch headers on GbS port"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "grind_setting": { "name": "Grind setting" },
+      "grind_setting_live": { "name": "Grind setting (live WSS)" },
+      "dose_weight": { "name": "Dose weight" },
+      "dose_deviation": { "name": "Dose deviation" },
+      "grind_setting_deviation": { "name": "Grind setting deviation" },
+      "grind_time": { "name": "Grind time" },
+      "last_grind": { "name": "Last grind" },
+      "yield_weight": { "name": "Yield weight" },
+      "shot_time": { "name": "Shot time" },
+      "brew_ratio": { "name": "Brew ratio" },
+      "shot_quality": { "name": "Shot quality" },
+      "shot_quality_brew_time": { "name": "Shot quality (brew time)" },
+      "shot_quality_grind_weight": { "name": "Shot quality (dose)" },
+      "dose_target": { "name": "Dose target" },
+      "grind_setting_target": { "name": "Grind setting target" },
+      "brew_time_target": { "name": "Brew time target" },
+      "grind_time_target": { "name": "Grind time target" },
+      "recipe_mode": { "name": "Recipe mode" },
+      "recipe_index": { "name": "Recipe slot" },
+      "cloud_recipes_count": { "name": "Cloud recipes" },
+      "disc_health": { "name": "Burr health" },
+      "disc_usage_time": { "name": "Burr usage time" },
+      "motor_temperature": { "name": "Motor temperature" },
+      "motor_on_time": { "name": "Motor runtime" },
+      "grinds_today": { "name": "Grinds today" },
+      "coffee_ground_today": { "name": "Coffee ground today" },
+      "total_grinds": { "name": "Total grinds" },
+      "total_shots": { "name": "Total shots" },
+      "shots_on_target": { "name": "Shots on target" },
+      "active_errors": { "name": "Active errors" },
+      "last_error": { "name": "Last error" },
+      "unread_notifications": { "name": "Unread notifications" },
+      "gbs_phase": { "name": "Grind-by-Sync phase" },
+      "gbs_target_weight": { "name": "GbS target yield" },
+      "gbs_filter": { "name": "GbS filter" },
+      "gbs_last_reported_time": { "name": "GbS last shot time" },
+      "gbs_last_reported_weight": { "name": "GbS last shot yield" },
+      "gbs_grinder_ip": { "name": "GbS grinder IP" },
+      "gbs_last_poll": { "name": "GbS last poll" }
+    },
+    "binary_sensor": {
+      "cloud_connected": { "name": "Sync Cloud connected" },
+      "gbs_grinder_connected": { "name": "GbS grinder connected" },
+      "gbs_shot_running": { "name": "GbS shot running" },
+      "machine_ready_for_gbs": { "name": "Machine ready for GbS" },
+      "local_wss_connected": { "name": "Local WSS connected" },
+      "standby_active": { "name": "Standby active" },
+      "has_active_error": { "name": "Active error" },
+      "burr_replacement_due": { "name": "Burr replacement due" },
+      "last_grind_successful": { "name": "Last grind successful" }
+    },
+    "switch": {
+      "maro_auto_sync": { "name": "MARO Model 1 Auto-Sync" },
+      "gbs_machine_ready": { "name": "GbS machine ready" },
+      "gbs_tank_full": { "name": "GbS water tank full" }
+    },
+    "button": {
+      "force_refresh": { "name": "Force refresh" },
+      "gbs_arm_shot": { "name": "GbS arm shot" },
+      "gbs_abort_shot": { "name": "GbS abort shot" },
+      "mark_notifications_read": { "name": "Mark notifications read" }
+    },
+    "number": {
+      "burr_health_threshold": { "name": "Burr health warning threshold" },
+      "gbs_finishing_hold": { "name": "GbS finishing hold" },
+      "gbs_shot_window": { "name": "GbS shot window" },
+      "gbs_machine_temp": { "name": "GbS reported temperature" }
+    },
+    "select": {
+      "cloud_recipe": { "name": "Selected Cloud recipe" }
+    },
+    "update": {
+      "firmware": { "name": "Firmware" }
+    }
+  }
+}

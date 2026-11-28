@@ -1,0 +1,71 @@
+blueprint:
+  name: "Mahlkönig E64 WS — MARO Model 1 Closed-Loop Grind-by-Sync"
+  description: >
+    Automatically forwards every completed MARO Model 1 shot (`maro_model_1_new_shot`)
+    to the Mahlkönig E64 WS local Grind-by-Sync ('Xenia' M2M) server so the grinder
+    motor-adjusts its burrs for the next shot, and optionally sends a mobile notification.
+  domain: automation
+  input:
+    only_when_gbs_running:
+      name: Only send when E64 WS rotary knob was pressed
+      description: >
+        Recommended ON: matches native E64 WS behaviour where a shot only counts
+        after pressing the grinder's rotary knob. Turn OFF to always send MARO shots.
+      default: true
+      selector:
+        boolean:
+    gbs_shot_running_sensor:
+      name: E64 WS GbS Shot Running binary sensor
+      description: Select your Mahlkönig E64 WS `GbS shot running` binary sensor.
+      default: ""
+      selector:
+        entity:
+          domain: binary_sensor
+    notify_device:
+      name: Optional Mobile Notification Service
+      description: e.g. notify.mobile_app_iphone (leave empty to disable notifications).
+      default: ""
+      selector:
+        text:
+
+mode: queued
+max: 5
+
+triggers:
+  - trigger: event
+    event_type: maro_model_1_new_shot
+
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.event.data.duration_s is number
+         and trigger.event.data.yield_g is number
+         and trigger.event.data.duration_s > 0 }}
+  - condition: template
+    value_template: >
+      {% set only_running = !input only_when_gbs_running %}
+      {% set sensor_id = !input gbs_shot_running_sensor %}
+      {% if not only_running or not sensor_id %}
+        true
+      {% else %}
+        {{ is_state(sensor_id, 'on') }}
+      {% endif %}
+
+actions:
+  - action: mahlkoenig_e64_ws.report_shot
+    data:
+      duration_s: "{{ trigger.event.data.duration_s | float }}"
+      weight_g: "{{ trigger.event.data.yield_g | float }}"
+      source: "maro_model_1_blueprint"
+    response_variable: gbs_result
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ (!input notify_device) | length > 0 }}"
+        sequence:
+          - action: "{{ !input notify_device }}"
+            data:
+              title: "Mahlkönig E64 WS · Grind-by-Sync"
+              message: >
+                MARO Model 1 Shot ({{ trigger.event.data.duration_s }} s / {{ trigger.event.data.yield_g }} g)
+                an E64 WS gesendet{% if gbs_result.in_grinder_range %} — Mahlscheiben werden nachgeregelt!{% else %} (außerhalb 10–80 s GbS-Fenster).{% endif %}
