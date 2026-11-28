@@ -1,21 +1,254 @@
+# =============================================================================
+# Mahlkönig E64 WS — Home Assistant Barista Grinder Dashboard (Sections Layout)
+# =============================================================================
+# Installation in Home Assistant:
+#   1. Einstellungen -> Dashboards -> "+ Dashboard hinzufügen" -> "Neue Ansicht
+#      von Grund auf neu erstellen" -> Titel: "Mahlkönig E64 WS" (Seitenleiste: an)
+#   2. Dashboard öffnen -> oben rechts Stift (Bearbeiten) -> ⋮ -> "Raw-Konfigurationseditor"
+#   3. Kompletten Inhalt dieser Datei einfügen -> Speichern!
+#
+# Alle 4 custom:mahlkoenig-e64-ws-* Karten werden automatisch von der Integration
+# registriert (keine zusätzlichen HACS-Frontend-Karten erforderlich!).
+#
+# Hinweis zu Bereichen (HA 2026+): Falls du deine Mühle einem Bereich (z. B.
+# "Kitchen") zugewiesen hast, ersetzt Home Assistant ".mahlkonig_e64_ws_" durch
+# ".<bereich>_mahlkonig_e64_ws_". Passe die Entity-IDs unten ggf. entsprechend an.
+# =============================================================================
+
 title: Mahlkönig E64 WS
 views:
-  - title: Übersicht
-    path: overview
+  # ---------------------------------------------------------------------------
+  # VIEW 1: MÜHLEN-COCKPIT (Live Mikrometer-Dial, GbS/MARO-Sync, Live WSS)
+  # ---------------------------------------------------------------------------
+  - title: Mühlen-Cockpit
+    path: cockpit
     icon: mdi:grain
     type: sections
-    max_columns: 2
+    max_columns: 3
+    badges:
+      - type: entity
+        entity: sensor.mahlkonig_e64_ws_grind_setting
+        name: Mahlgrad
+      - type: entity
+        entity: sensor.mahlkonig_e64_ws_dose_weight
+        name: Letzte Dosis
+      - type: entity
+        entity: sensor.mahlkonig_e64_ws_grinds_today
+        name: Heute
+      - type: entity
+        entity: binary_sensor.mahlkonig_e64_ws_gbs_grinder_connected
+        name: GbS-Link
+      - type: entity
+        entity: binary_sensor.mahlkonig_e64_ws_local_wss_connected
+        name: Live WSS
     sections:
       - type: grid
+        column_span: 2
         cards:
+          - type: heading
+            heading: Mahlkönig E64 WS Übersicht
+            icon: mdi:grain
           - type: custom:mahlkoenig-e64-ws-overview-card
             title: Mahlkönig E64 WS
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: Lokales Grind-by-Sync (Xenia M2M & MARO Auto-Sync)
+            icon: mdi:sync-circle
           - type: custom:mahlkoenig-e64-ws-gbs-card
-            title: Grind-by-Sync (Lokal & MARO Auto-Sync)
+            title: Grind-by-Sync Steuerung
+            grid_options:
+              columns: full
+
       - type: grid
+        column_span: 1
         cards:
+          - type: heading
+            heading: Live-Sensorik (Lokal WSS)
+            icon: mdi:dialpad
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_grind_setting_live_wss
+            name: Mahlgrad (Live)
+            color: amber
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_live_scale_weight
+            name: Waage (Live)
+            color: teal
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_grinder_state_live_wss
+            name: Status (Live)
+            color: blue
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_motor_temperature
+            name: Motortemperatur
+            color: orange
+
+          - type: heading
+            heading: Schnellsteuerung
+            icon: mdi:gesture-tap-button
+          - type: tile
+            entity: switch.mahlkonig_e64_ws_maro_model_1_auto_sync
+            name: MARO Model 1 Auto-Sync
+            color: purple
+          - type: tile
+            entity: switch.mahlkonig_e64_ws_gbs_machine_ready
+            name: Maschine bereit (GbS)
+            color: green
+          - type: tile
+            entity: switch.mahlkonig_e64_ws_gbs_water_tank_full
+            name: Wassertank voll (GbS)
+            color: blue
+          - type: tile
+            entity: button.mahlkonig_e64_ws_force_refresh
+            name: Jetzt synchronisieren
+            color: teal
+
+  # ---------------------------------------------------------------------------
+  # VIEW 2: VERLAUF, DIAL-IN & REZEPTE
+  # ---------------------------------------------------------------------------
+  - title: Verlauf & Rezepte
+    path: history
+    icon: mdi:chart-line
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: Mahlgrad-Verlauf & letzte Mahlungen
+            icon: mdi:chart-timeline-variant
           - type: custom:mahlkoenig-e64-ws-history-card
-            title: Mahlgrad-Verlauf & letzte Mahlungen
+            title: Mahlgrad-Verlauf (µm)
             limit: 15
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: Mahlgrad- & Dosis-Historie (7 Tage)
+            icon: mdi:history
+          - type: history-graph
+            title: Mahlgrad (µm)
+            hours_to_show: 168
+            entities:
+              - entity: sensor.mahlkonig_e64_ws_grind_setting
+                name: Mahlgrad (µm)
+              - entity: sensor.mahlkonig_e64_ws_grind_setting_target
+                name: Ziel-Mahlgrad (µm)
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Aktuelles Rezept & Ziele
+            icon: mdi:bullseye-arrow
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_dose_target
+            name: Ziel-Dosis
+            color: amber
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_dose_deviation
+            name: Dosisabweichung
+            color: orange
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_grind_setting_target
+            name: Ziel-Mahlgrad
+            color: purple
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_brew_time_target
+            name: Ziel-Bezugszeit
+            color: teal
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_recipe_mode
+            name: Rezept-Modus
+            color: blue
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_recipe_slot
+            name: Rezept-Slot
+            color: indigo
+
+          - type: heading
+            heading: Mahlkönig Sync Cloud-Rezepte
+            icon: mdi:book-open-variant
           - type: custom:mahlkoenig-e64-ws-recipes-card
-            title: Mahlkönig Sync Cloud-Rezepte
+            title: Cloud-Rezepte & Slots
+            grid_options:
+              columns: full
+
+  # ---------------------------------------------------------------------------
+  # VIEW 3: WARTUNG, DIAGNOSE & EINSTELLUNGEN
+  # ---------------------------------------------------------------------------
+  - title: Wartung & System
+    path: maintenance
+    icon: mdi:cog
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: Hardware, Mahlscheiben & Verbindungen
+            icon: mdi:disc
+          - type: entities
+            title: Mühlen-Status & Diagnose
+            entities:
+              - entity: binary_sensor.mahlkonig_e64_ws_sync_cloud_connected
+                name: Sync Cloud verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_gbs_grinder_connected
+                name: Lokales GbS verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_local_wss_connected
+                name: Lokales WSS verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_standby_active
+                name: Standby aktiv
+              - entity: sensor.mahlkonig_e64_ws_burr_health
+                name: Mahlscheiben-Zustand
+              - entity: sensor.mahlkonig_e64_ws_burr_usage_time
+                name: Mahlscheiben-Laufzeit
+              - entity: binary_sensor.mahlkonig_e64_ws_burr_replacement_due
+                name: Mahlscheibenwechsel fällig
+              - entity: sensor.mahlkonig_e64_ws_motor_runtime
+                name: Motor-Laufzeit
+              - entity: sensor.mahlkonig_e64_ws_active_errors
+                name: Aktive Fehler
+              - entity: sensor.mahlkonig_e64_ws_last_error
+                name: Letzter Fehler
+              - entity: sensor.mahlkonig_e64_ws_gbs_grinder_ip
+                name: GbS Mühlen-IP
+              - entity: sensor.mahlkonig_e64_ws_gbs_last_poll
+                name: GbS letzte Abfrage
+              - entity: update.mahlkonig_e64_ws_firmware
+                name: Firmware
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Parameter & GbS-Feintuning
+            icon: mdi:tune
+          - type: entities
+            title: Einstellungen
+            entities:
+              - entity: number.mahlkonig_e64_ws_burr_health_warning_threshold
+                name: Warnschwelle Mahlscheiben (%)
+              - entity: number.mahlkonig_e64_ws_gbs_finishing_hold
+                name: GbS Finishing-Haltezeit (s)
+              - entity: number.mahlkonig_e64_ws_gbs_shot_window
+                name: GbS Shot-Fenster (s)
+              - entity: number.mahlkonig_e64_ws_gbs_reported_temperature
+                name: GbS gemeldete Temperatur (°C)
+              - entity: select.mahlkonig_e64_ws_selected_cloud_recipe
+                name: Ausgewähltes Cloud-Rezept
+              - entity: button.mahlkonig_e64_ws_gbs_arm_shot
+                name: GbS Bezug scharfschalten
+              - entity: button.mahlkonig_e64_ws_gbs_abort_shot
+                name: GbS Bezug abbrechen
+              - entity: button.mahlkonig_e64_ws_mark_notifications_read
+                name: Meldungen als gelesen markieren
+            grid_options:
+              columns: full

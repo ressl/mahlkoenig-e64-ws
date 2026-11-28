@@ -1,27 +1,284 @@
+# =============================================================================
+# Espresso Bar Dashboard — MARO Model 1 + Mahlkönig E64 WS (Closed-Loop GbS)
+# =============================================================================
+# Voraussetzung: Beide HACS-Integrationen installiert:
+#   - https://github.com/ressl/maro-model-1
+#   - https://github.com/ressl/mahlkoenig-e64-ws
+#
+# Installation in Home Assistant:
+#   1. Einstellungen -> Dashboards -> "+ Dashboard hinzufügen" -> "Neue Ansicht
+#      von Grund auf neu erstellen" -> Titel: "Espresso Bar" (Seitenleiste: an)
+#   2. Dashboard öffnen -> Stift (Bearbeiten) -> ⋮ -> "Raw-Konfigurationseditor"
+#   3. Kompletten Inhalt dieser Datei einfügen -> Speichern!
+#
+# Hinweis zu Bereichen (HA 2026+): Falls MARO Model 1 oder Mahlkönig E64 WS
+# einem Bereich (z. B. "Kitchen") zugewiesen sind, stellt Home Assistant den
+# Bereichsnamen den Entity-IDs voran (z. B. sensor.kitchen_maro_model_1_*).
+# Ersetze dann vor dem Einfügen ".maro_model_1_" bzw. ".mahlkonig_e64_ws_"
+# entsprechend. Die Custom Cards (custom:maro-* und custom:mahlkoenig-e64-ws-*)
+# erkennen ihre Entities automatisch unabhängig vom Bereich.
+# =============================================================================
+
 title: Espresso Bar (MARO Model 1 + Mahlkönig E64 WS)
 views:
-  - title: Barista Cockpit
+  # ---------------------------------------------------------------------------
+  # VIEW 1: ESPRESSO-BAR COCKPIT (MARO Shot + E64 WS Micrometer + Closed-Loop GbS)
+  # ---------------------------------------------------------------------------
+  - title: Espresso-Bar
     path: cockpit
     icon: mdi:coffee-maker
     type: sections
-    max_columns: 2
+    max_columns: 3
+    badges:
+      - type: entity
+        entity: sensor.maro_model_1_shots_today
+        name: Shots heute
+      - type: entity
+        entity: sensor.maro_model_1_coffee_used_today
+        name: Kaffee heute
+      - type: entity
+        entity: sensor.mahlkonig_e64_ws_grind_setting
+        name: Mahlgrad
+      - type: entity
+        entity: binary_sensor.mahlkonig_e64_ws_gbs_grinder_connected
+        name: E64 GbS
+      - type: entity
+        entity: binary_sensor.maro_model_1_backflush_due
+        name: Rückspülen
     sections:
       - type: grid
+        column_span: 2
         cards:
+          - type: heading
+            heading: MARO Model 1 — Letzter Bezug & 10-Hz-Analyse
+            icon: mdi:chart-bell-curve-cumulative
+          - type: custom:maro-shot-card
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: Closed-Loop Grind-by-Sync (MARO Model 1 ↔ Mahlkönig E64 WS)
+            icon: mdi:sync-circle
+          - type: custom:mahlkoenig-e64-ws-gbs-card
+            title: MARO ↔ E64 WS Grind-by-Sync
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Mahlkönig E64 WS
+            icon: mdi:grain
           - type: custom:mahlkoenig-e64-ws-overview-card
             title: Mahlkönig E64 WS
-          - type: custom:mahlkoenig-e64-ws-gbs-card
-            title: Closed-Loop Grind-by-Sync (MARO ↔ E64 WS)
-          - type: custom:mahlkoenig-e64-ws-history-card
-            title: Mahlgrad-Verlauf (µm)
-            limit: 10
-      - type: grid
-        cards:
-          - type: custom:maro-shot-card
-            title: MARO Model 1 — Letzter Shot
-          - type: custom:maro-stats-card
-            title: MARO Statistiken & Top Kaffees
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: MARO Maschine & Wartung
+            icon: mdi:coffee-maker-check
           - type: custom:maro-maintenance-card
-            title: MARO Pflege & Zähler
+            title: MARO Model 1
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: Schnellaktionen
+            icon: mdi:gesture-tap-button
+          - type: tile
+            entity: switch.mahlkonig_e64_ws_maro_model_1_auto_sync
+            name: MARO → E64 Auto-Sync
+            color: purple
+          - type: tile
+            entity: switch.maro_model_1_share_latest_shot
+            name: Letzten Shot teilen
+            color: indigo
+          - type: tile
+            entity: button.maro_model_1_force_refresh
+            name: MARO aktualisieren
+            color: teal
+          - type: tile
+            entity: button.mahlkonig_e64_ws_force_refresh
+            name: E64 aktualisieren
+            color: amber
+
+  # ---------------------------------------------------------------------------
+  # VIEW 2: MÜHLE & DIAL-IN (Live WSS, Mahlgrad-Verlauf, Cloud-Rezepte)
+  # ---------------------------------------------------------------------------
+  - title: Mühle & Dial-In
+    path: grinder
+    icon: mdi:grain
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: Mahlgrad-Verlauf & letzte Mahlungen
+            icon: mdi:chart-line
+          - type: custom:mahlkoenig-e64-ws-history-card
+            title: E64 WS Mahlgrad-Verlauf (µm)
+            limit: 15
+            grid_options:
+              columns: full
+
+          - type: heading
+            heading: Mahlgrad-Entwicklung (7 Tage)
+            icon: mdi:history
+          - type: history-graph
+            title: Mahlgrad (µm) vs. Ziel
+            hours_to_show: 168
+            entities:
+              - entity: sensor.mahlkonig_e64_ws_grind_setting
+                name: Mahlgrad (µm)
+              - entity: sensor.mahlkonig_e64_ws_grind_setting_target
+                name: Ziel (µm)
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Live-WSS Sensorik (Lokal)
+            icon: mdi:dialpad
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_grind_setting_live_wss
+            name: Mahlgrad (Live)
+            color: amber
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_live_scale_weight
+            name: Waage (Live)
+            color: teal
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_grinder_state_live_wss
+            name: Status (Live)
+            color: blue
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_motor_temperature
+            name: Motortemperatur
+            color: orange
+
+          - type: heading
+            heading: Mahlkönig Sync Rezepte
+            icon: mdi:book-open-variant
           - type: custom:mahlkoenig-e64-ws-recipes-card
-            title: Mahlkönig Sync Rezepte
+            title: Cloud-Rezepte & Slots
+            grid_options:
+              columns: full
+
+  # ---------------------------------------------------------------------------
+  # VIEW 3: STATISTIKEN, ENERGIE & WASSER (MARO + E64 WS)
+  # ---------------------------------------------------------------------------
+  - title: Statistiken
+    path: statistics
+    icon: mdi:chart-bar
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: MARO Bezugs- & Bohnen-Statistiken
+            icon: mdi:chart-areaspline
+          - type: custom:maro-stats-card
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Favoriten (30 Tage)
+            icon: mdi:trophy-outline
+          - type: tile
+            entity: sensor.maro_model_1_favorite_roaster_30_days
+            name: Lieblingsröster
+            color: purple
+          - type: tile
+            entity: sensor.maro_model_1_favorite_coffee_30_days
+            name: Lieblingskaffee
+            color: amber
+          - type: tile
+            entity: sensor.maro_model_1_favorite_profile_30_days
+            name: Lieblingsprofil
+            color: teal
+
+          - type: heading
+            heading: Energie & Wasser (14 Tage)
+            icon: mdi:lightning-bolt
+          - type: statistics-graph
+            title: Energieverbrauch (kWh)
+            entities:
+              - sensor.maro_model_1_total_energy_used
+            stat_types:
+              - change
+            period: day
+            days_to_show: 14
+            chart_type: bar
+          - type: statistics-graph
+            title: Wasserverbrauch (L)
+            entities:
+              - sensor.maro_model_1_total_water_used
+            stat_types:
+              - change
+            period: day
+            days_to_show: 14
+            chart_type: bar
+
+  # ---------------------------------------------------------------------------
+  # VIEW 4: BIBLIOTHEK, WARTUNG & EINSTELLUNGEN
+  # ---------------------------------------------------------------------------
+  - title: Bibliothek & Wartung
+    path: library
+    icon: mdi:book-open-variant
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: MARO Bezugsdatenbank, Profile & Röster
+            icon: mdi:database-search
+          - type: custom:maro-explore-card
+            grid_options:
+              columns: full
+
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: MARO Einstellungen
+            icon: mdi:coffee-maker-outline
+          - type: entities
+            entities:
+              - entity: text.maro_model_1_account_display_name
+                name: MARO Anzeigename
+              - entity: number.maro_model_1_backflush_reminder_interval
+                name: Rückspül-Intervall
+              - entity: number.maro_model_1_descale_reminder_interval
+                name: Entkalkungs-Intervall
+              - entity: update.maro_model_1_firmware
+                name: MARO Firmware
+
+          - type: heading
+            heading: Mahlkönig E64 WS Wartung & GbS
+            icon: mdi:grain
+          - type: entities
+            entities:
+              - entity: binary_sensor.mahlkonig_e64_ws_gbs_grinder_connected
+                name: GbS Mühle verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_local_wss_connected
+                name: Lokales WSS verbunden
+              - entity: sensor.mahlkonig_e64_ws_burr_health
+                name: Mahlscheiben-Zustand
+              - entity: number.mahlkonig_e64_ws_gbs_finishing_hold
+                name: GbS Finishing-Haltezeit (s)
+              - entity: number.mahlkonig_e64_ws_gbs_shot_window
+                name: GbS Shot-Fenster (s)
+              - entity: update.mahlkonig_e64_ws_firmware
+                name: E64 WS Firmware
