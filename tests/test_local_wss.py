@@ -19,10 +19,10 @@ from custom_components.mahlkoenig_e64_ws.local_wss import (
 
 def test_sanitize_local_host() -> None:
     """Verify accidental URL schemes and paths are stripped from grinder host input."""
-    assert sanitize_local_host("172.23.10.187") == "172.23.10.187"
-    assert sanitize_local_host("https://172.23.10.187/") == "172.23.10.187"
-    assert sanitize_local_host("http://172.23.10.187/login.php") == "172.23.10.187"
-    assert sanitize_local_host("  wss://172.23.10.187/  ") == "172.23.10.187"
+    assert sanitize_local_host("192.168.1.50") == "192.168.1.50"
+    assert sanitize_local_host("https://192.168.1.50/") == "192.168.1.50"
+    assert sanitize_local_host("http://192.168.1.50/login.php") == "192.168.1.50"
+    assert sanitize_local_host("  wss://192.168.1.50/  ") == "192.168.1.50"
 
 
 def test_redact_secret_strips_tokens() -> None:

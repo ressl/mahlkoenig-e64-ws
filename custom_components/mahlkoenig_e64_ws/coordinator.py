@@ -8,13 +8,14 @@ Coordinates all three stock-firmware communication paths:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
 import time
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -58,6 +59,8 @@ from .const import (
     EVENT_GBS_SHOT_REPORTED,
     EVENT_MARO_NEW_SHOT,
     EVENT_NEW_GRIND,
+    GBS_MARO_FAST_POLL_INITIAL_DELAY_S,
+    GBS_MARO_FAST_POLL_INTERVAL_S,
     RECENT_GRINDS_LIMIT,
     SLOW_TIER_INTERVAL,
 )
@@ -222,6 +225,9 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         )
         self._last_poll_notify_mono: float = 0.0
         self._unsub_maro_listener: CALLBACK_TYPE | None = None
+        self._maro_fast_poll_task: asyncio.Task[None] | None = None
+        self._maro_fast_poll_initial_delay_s: float = GBS_MARO_FAST_POLL_INITIAL_DELAY_S
+        self._maro_fast_poll_interval_s: float = GBS_MARO_FAST_POLL_INTERVAL_S
 
     @property
     def selected_cloud_recipe_id(self) -> int | None:
@@ -250,6 +256,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
 
     async def async_stop_background(self) -> None:
         """Cleanly stop local GbS HTTP server and event subscriptions."""
+        self._stop_maro_fast_poll()
         if self._unsub_maro_listener is not None:
             self._unsub_maro_listener()
             self._unsub_maro_listener = None
@@ -293,6 +300,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     def _handle_gbs_brew_start(self, script_id: int | None) -> None:
         """Handle incoming POST /api/v2/scripts/execute (knob press on grinder)."""
         self._sync_gbs_into_data()
+        self._start_maro_fast_poll()
         self.hass.bus.async_fire(
             EVENT_GBS_BREW_START,
             {
@@ -306,6 +314,87 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 "grinder_ip": self.gbs_machine.grinder_ip,
             },
         )
+
+    @callback
+    def _stop_maro_fast_poll(self) -> None:
+        """Cancel any running MARO Model 1 fast-poll task."""
+        if self._maro_fast_poll_task is not None and not self._maro_fast_poll_task.done():
+            self._maro_fast_poll_task.cancel()
+        self._maro_fast_poll_task = None
+
+    @callback
+    def _start_maro_fast_poll(self) -> None:
+        """Fast-poll loaded MARO Model 1 coordinators while a GbS shot is running."""
+        if not self.gbs_enabled or not self.maro_auto_sync:
+            return
+
+        maro_entries = self.hass.config_entries.async_entries("maro_model_1")
+        maro_coordinators = list(
+            (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
+        )
+        if maro_entries and not any(
+            entry.state == ConfigEntryState.LOADED for entry in maro_entries
+        ):
+            _LOGGER.warning(
+                "E64 WS GbS shot started, but MARO Model 1 integration is not loaded "
+                "(check MARO authentication in Home Assistant) — Auto-Sync cannot receive shots"
+            )
+            return
+        if maro_coordinators and not any(
+            getattr(coord, "last_update_success", True) for coord in maro_coordinators
+        ):
+            _LOGGER.warning(
+                "E64 WS GbS shot started, but MARO Model 1 coordinator is currently unavailable "
+                "(check MARO authentication/connection) — Auto-Sync may time out"
+            )
+
+        if not maro_coordinators:
+            return
+
+        self._stop_maro_fast_poll()
+        task = self.hass.async_create_task(
+            self._async_fast_poll_maro(),
+            name=f"{DOMAIN}_maro_fast_poll",
+        )
+        self._maro_fast_poll_task = None if task.done() else task
+
+    async def _async_fast_poll_maro(self) -> None:
+        """Poll MARO Model 1 every few seconds during an active GbS brew for fast sync."""
+        try:
+            if self._maro_fast_poll_initial_delay_s > 0:
+                await asyncio.sleep(self._maro_fast_poll_initial_delay_s)
+
+            while self.gbs_machine.phase() == "running" and self.maro_auto_sync:
+                maro_coordinators = list(
+                    (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
+                )
+                if not maro_coordinators:
+                    break
+                for coord in maro_coordinators:
+                    if self.gbs_machine.phase() != "running":
+                        break
+                    try:
+                        if hasattr(coord, "async_force_refresh"):
+                            try:
+                                await coord.async_force_refresh(
+                                    include_medium=False,
+                                    include_slow=False,
+                                )
+                            except TypeError:
+                                await coord.async_force_refresh(include_slow=False)
+                        elif hasattr(coord, "async_refresh"):
+                            await coord.async_refresh()
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug("Fast-polling MARO Model 1 during GbS brew failed: %s", err)
+
+                if self.gbs_machine.phase() != "running":
+                    break
+                await asyncio.sleep(self._maro_fast_poll_interval_s)
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._maro_fast_poll_task is asyncio.current_task():
+                self._maro_fast_poll_task = None
 
     @callback
     def _handle_maro_new_shot(self, event: Event) -> None:
@@ -356,6 +445,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             aborted=aborted,
             source=source,
         )
+        self._stop_maro_fast_poll()
         self._sync_gbs_into_data()
         self.hass.bus.async_fire(
             EVENT_GBS_SHOT_REPORTED,
@@ -374,6 +464,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     def abort_gbs_shot(self, *, source: str = "user_abort") -> GbsShotRecord:
         """Abort the active GbS shot so the grinder skips burr adjustment."""
         record = self.gbs_machine.abort_shot(source=source)
+        self._stop_maro_fast_poll()
         self._sync_gbs_into_data()
         return record
 
@@ -381,6 +472,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         """Manually arm a GbS shot (equivalent to pressing the rotary knob)."""
         self.gbs_machine.on_start_request(script_id=9)
         self._sync_gbs_into_data()
+        self._start_maro_fast_poll()
 
     def _sync_gbs_into_data(self) -> None:
         """Push the live GbS state snapshot into coordinator.data and update listeners."""

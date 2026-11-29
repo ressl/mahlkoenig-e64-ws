@@ -335,3 +335,67 @@ async def test_manifest_translations_and_brand_assets_valid(hass: HomeAssistant)
         "mahlkoenig-e64-ws-recipes-card",
     ):
         assert tag in js
+
+
+@pytest.mark.asyncio
+async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
+    hass: HomeAssistant,
+    socket_enabled: Any,
+) -> None:
+    """Verify GbS brew start fast-polls MARO Model 1 and stops as soon as the shot arrives."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Fast Poll E64 WS",
+        unique_id="gbs-fastpoll-001",
+        data={
+            CONF_DEVICE_NAME: "Fast Poll E64 WS",
+            CONF_ENABLE_CLOUD: False,
+            CONF_ENABLE_GBS: True,
+            CONF_GBS_BIND_HOST: "127.0.0.1",
+            CONF_GBS_PORT: 0,
+            CONF_MARO_AUTO_SYNC: True,
+            CONF_ENABLE_LOCAL_WSS: False,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    poll_calls = 0
+
+    class FakeMaroCoordinator:
+        last_update_success = True
+
+        async def async_force_refresh(
+            self, *, include_medium: bool = True, include_slow: bool = False
+        ) -> None:
+            nonlocal poll_calls
+            poll_calls += 1
+            assert include_medium is False
+            assert include_slow is False
+            hass.bus.async_fire(
+                EVENT_MARO_NEW_SHOT,
+                {"shot_id": "fast-shot-1", "duration_s": 27.4, "yield_g": 36.2},
+            )
+
+    hass.data.setdefault("maro_model_1", {})["coordinators"] = {
+        "maro-1": FakeMaroCoordinator()
+    }
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coord = entry.runtime_data
+    coord._maro_fast_poll_initial_delay_s = 0.0
+    coord._maro_fast_poll_interval_s = 0.05
+
+    coord.arm_gbs_shot()
+    await hass.async_block_till_done()
+
+    assert poll_calls == 1
+    assert coord.gbs_machine.phase() == "finishing"
+    assert coord.gbs_machine.last_shot_record is not None
+    assert coord.gbs_machine.last_shot_record.source == "maro_model_1"
+    assert coord.gbs_machine.last_shot_record.duration_ms == 27400
+    assert coord._maro_fast_poll_task is None
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

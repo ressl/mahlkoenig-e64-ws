@@ -49,7 +49,7 @@ Vollständige Home Assistant Custom Integration (HACS) + gebündelte Zero-Depend
    - *Hinweis:* Die E64 WS fragt im Xenia-Modus fest Port `80` ab. Läuft Port 80 auf deinem HA-Host bereits (z. B. Nginx/Traefik), wähle in den Optionen einen freien Port (z. B. `8088`) und leite `/api/v2/*` im Reverse Proxy dorthin weiter.
 2. An der **Mahlkönig E64 WS** (im selben 2,4-GHz-WLAN):
    - Hauptmenü → **Connectivity → Machine To Machine → Enable Xenia**
-   - **Configuration → Edit Host** → lokale IP-Adresse deines Home Assistant eingeben (z. B. `172.23.23.2`).
+   - **Configuration → Edit Host** → lokale IP-Adresse deines Home Assistant eingeben (z. B. `192.168.1.10`).
 3. Nach wenigen Sekunden wechselt `binary_sensor.*_gbs_grinder_connected` auf **Verbunden** (die Mühle pollt alle 2 s).
 4. **Rezept für GbS aktivieren:** Im Rezept auf der Mühle **Enable GbS** einschalten sowie Ziel-Bezugszeit, Ziel-Ertrag und Start-Mahlgrad festlegen (blaues Kettensymbol).
 5. **Closed-Loop mit MARO Model 1:**
