@@ -282,12 +282,30 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         assert rep_msg["success"] is True
         assert rep_msg["result"]["in_grinder_range"] is True
 
-        # Diagnostics must redact secrets & personal identifiers
+        # Diagnostics must use a strict allowlist (zero secrets, PII, IDs, IPs, names, or serials)
         diag = await async_get_config_entry_diagnostics(hass, entry)
         serialized = json.dumps(diag)
-        assert "secret" not in serialized
-        assert "owner-secret" not in serialized
-        assert "barista@example.com" not in serialized
+        for forbidden in (
+            "secret",
+            "owner-secret",
+            "barista@example.com",
+            "3868",
+            "1001",
+            "dev-e64-001",
+            "Kitchen E64 WS",
+            "192.168.1.50",
+            "127.0.0.1",
+            "E64WS-2026-0042",
+            "grind-uuid-1",
+            "brew-uuid-1",
+        ):
+            assert forbidden not in serialized, f"Diagnostics leaked sensitive value: {forbidden}"
+        assert diag["paths"]["cloud_connected"] is True
+        assert diag["paths"]["gbs_server_running"] is True
+        assert diag["paths"]["local_wss_connected"] is True
+        assert diag["firmware"]["hmi_sw_version"] == "V01.16"
+        assert diag["firmware"]["bundle_version"] == "1.16.24"
+        assert diag["telemetry_summary"]["local_wss_live_dd_um"] == 95.1
 
         # Clean unload stops GbS server and removes services
         assert await hass.config_entries.async_unload(entry.entry_id)
@@ -360,21 +378,23 @@ async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
     entry.add_to_hass(hass)
 
     poll_calls = 0
+    force_refresh_calls = 0
 
     class FakeMaroCoordinator:
         last_update_success = True
 
-        async def async_force_refresh(
-            self, *, include_medium: bool = True, include_slow: bool = False
-        ) -> None:
+        async def async_check_for_new_shot(self) -> bool:
             nonlocal poll_calls
             poll_calls += 1
-            assert include_medium is False
-            assert include_slow is False
             hass.bus.async_fire(
                 EVENT_MARO_NEW_SHOT,
                 {"shot_id": "fast-shot-1", "duration_s": 27.4, "yield_g": 36.2},
             )
+            return True
+
+        async def async_force_refresh(self, **_kwargs: Any) -> None:
+            nonlocal force_refresh_calls
+            force_refresh_calls += 1
 
     hass.data.setdefault("maro_model_1", {})["coordinators"] = {
         "maro-1": FakeMaroCoordinator()
@@ -391,10 +411,30 @@ async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
     await hass.async_block_till_done()
 
     assert poll_calls == 1
+    assert force_refresh_calls == 0
     assert coord.gbs_machine.phase() == "finishing"
     assert coord.gbs_machine.last_shot_record is not None
     assert coord.gbs_machine.last_shot_record.source == "maro_model_1"
     assert coord.gbs_machine.last_shot_record.duration_ms == 27400
+    assert coord._maro_fast_poll_task is None
+
+    # Verify max_attempts caps polling cleanly when no shot ever arrives
+    no_shot_calls = 0
+
+    class SilentMaroCoordinator:
+        last_update_success = True
+
+        async def async_check_for_new_shot(self) -> bool:
+            nonlocal no_shot_calls
+            no_shot_calls += 1
+            return False
+
+    hass.data["maro_model_1"]["coordinators"] = {"maro-1": SilentMaroCoordinator()}
+    coord._maro_fast_poll_max_attempts = 3
+    coord._maro_fast_poll_interval_s = 0.0
+    coord.arm_gbs_shot()
+    await hass.async_block_till_done()
+    assert no_shot_calls == 3
     assert coord._maro_fast_poll_task is None
 
     assert await hass.config_entries.async_unload(entry.entry_id)

@@ -61,6 +61,7 @@ from .const import (
     EVENT_NEW_GRIND,
     GBS_MARO_FAST_POLL_INITIAL_DELAY_S,
     GBS_MARO_FAST_POLL_INTERVAL_S,
+    GBS_MARO_FAST_POLL_MAX_ATTEMPTS,
     RECENT_GRINDS_LIMIT,
     SLOW_TIER_INTERVAL,
 )
@@ -228,6 +229,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._maro_fast_poll_task: asyncio.Task[None] | None = None
         self._maro_fast_poll_initial_delay_s: float = GBS_MARO_FAST_POLL_INITIAL_DELAY_S
         self._maro_fast_poll_interval_s: float = GBS_MARO_FAST_POLL_INTERVAL_S
+        self._maro_fast_poll_max_attempts: int = GBS_MARO_FAST_POLL_MAX_ATTEMPTS
 
     @property
     def selected_cloud_recipe_id(self) -> int | None:
@@ -359,12 +361,23 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._maro_fast_poll_task = None if task.done() else task
 
     async def _async_fast_poll_maro(self) -> None:
-        """Poll MARO Model 1 every few seconds during an active GbS brew for fast sync."""
+        """Gently check MARO Model 1 for a completed shot during an active GbS brew.
+
+        Uses MARO's lightweight single-call metadata probe (`async_check_for_new_shot`,
+        without `x-force-refresh: true`) with a delayed start and strict attempt cap so
+        MARO's servers are never hammered.
+        """
         try:
             if self._maro_fast_poll_initial_delay_s > 0:
                 await asyncio.sleep(self._maro_fast_poll_initial_delay_s)
 
-            while self.gbs_machine.phase() == "running" and self.maro_auto_sync:
+            attempts = 0
+            while (
+                attempts < self._maro_fast_poll_max_attempts
+                and self.gbs_machine.phase() == "running"
+                and self.maro_auto_sync
+            ):
+                attempts += 1
                 maro_coordinators = list(
                     (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
                 )
@@ -374,20 +387,17 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                     if self.gbs_machine.phase() != "running":
                         break
                     try:
-                        if hasattr(coord, "async_force_refresh"):
-                            try:
-                                await coord.async_force_refresh(
-                                    include_medium=False,
-                                    include_slow=False,
-                                )
-                            except TypeError:
-                                await coord.async_force_refresh(include_slow=False)
+                        if hasattr(coord, "async_check_for_new_shot"):
+                            await coord.async_check_for_new_shot()
                         elif hasattr(coord, "async_refresh"):
                             await coord.async_refresh()
                     except Exception as err:  # noqa: BLE001
-                        _LOGGER.debug("Fast-polling MARO Model 1 during GbS brew failed: %s", err)
+                        _LOGGER.debug("Checking MARO Model 1 during GbS brew failed: %s", err)
 
-                if self.gbs_machine.phase() != "running":
+                if (
+                    attempts >= self._maro_fast_poll_max_attempts
+                    or self.gbs_machine.phase() != "running"
+                ):
                     break
                 await asyncio.sleep(self._maro_fast_poll_interval_s)
         except asyncio.CancelledError:

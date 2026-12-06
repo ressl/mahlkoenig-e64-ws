@@ -1,67 +1,115 @@
-"""Diagnostics support for Mahlkönig E64 WS with strict secret/PII redaction."""
+"""Minimal allowlist-only diagnostics for Mahlkönig E64 WS.
+
+Only strictly non-personal technical troubleshooting metadata is exported:
+no credentials, emails, tokens, store/company/device IDs, device/store names,
+serial numbers, IP/host addresses, or raw cloud/grind payloads.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import (
-    CONF_CLOUD_PASSWORD,
-    CONF_CLOUD_USERNAME,
-    CONF_LOCAL_PASSWORD,
+    CONF_BURR_HEALTH_THRESHOLD,
+    CONF_ENABLE_CLOUD,
+    CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_WSS,
+    CONF_GBS_ACCEPT_BROWSER_HEADERS,
+    CONF_GBS_FINISHING_HOLD,
+    CONF_GBS_PORT,
+    CONF_GBS_SHOT_WINDOW,
+    CONF_LOCAL_VERIFY_SSL,
+    CONF_LOCAL_WSS_PORT,
+    CONF_MARO_AUTO_SYNC,
+    CONF_SCAN_INTERVAL,
+    CONF_STATS_SCAN_INTERVAL,
 )
 from .coordinator import MahlkoenigE64WsCoordinator
 
-TO_REDACT = {
-    CONF_CLOUD_USERNAME,
-    CONF_CLOUD_PASSWORD,
-    CONF_LOCAL_PASSWORD,
-    "username",
-    "password",
-    "token",
-    "access_token",
-    "serial",
-    "storeId",
-    "companyId",
-    "regionId",
-    "deviceId",
-    "grinderId",
-    "brewerId",
-    "bindingCode",
-    "hmiHwProductId",
-    "user",
-    "grinder_ip",
-}
+_CONFIG_ALLOWLIST_KEYS = (
+    CONF_ENABLE_CLOUD,
+    CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_WSS,
+    CONF_MARO_AUTO_SYNC,
+    CONF_GBS_PORT,
+    CONF_GBS_FINISHING_HOLD,
+    CONF_GBS_SHOT_WINDOW,
+    CONF_GBS_ACCEPT_BROWSER_HEADERS,
+    CONF_LOCAL_WSS_PORT,
+    CONF_LOCAL_VERIFY_SSL,
+    CONF_SCAN_INTERVAL,
+    CONF_STATS_SCAN_INTERVAL,
+    CONF_BURR_HEALTH_THRESHOLD,
+)
+
+
+def _extract_allowlisted_config(entry: ConfigEntry[MahlkoenigE64WsCoordinator]) -> dict[str, Any]:
+    """Return only safe boolean/numeric configuration flags (no names, IDs, IPs, or secrets)."""
+    merged = {**entry.data, **entry.options}
+    return {
+        key: merged[key]
+        for key in _CONFIG_ALLOWLIST_KEYS
+        if key in merged and isinstance(merged[key], (bool, int, float))
+    }
 
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry[MahlkoenigE64WsCoordinator]
 ) -> dict[str, Any]:
-    """Return redacted diagnostic snapshot across Cloud, GbS, and Local WSS."""
+    """Return minimal, privacy-preserving diagnostic snapshot across Cloud, GbS, and Local WSS."""
     coordinator = entry.runtime_data
     data = coordinator.data
-    payload: dict[str, Any] = {
-        "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
-        "entry_options": dict(entry.options),
+    gbs = data.gbs if data and isinstance(data.gbs, dict) else {}
+    status = data.device_status if data and isinstance(data.device_status, dict) else {}
+    driver_data = (
+        data.local_wss.driver_state.get("data")
+        if data
+        and isinstance(data.local_wss.driver_state, dict)
+        and isinstance(data.local_wss.driver_state.get("data"), dict)
+        else {}
+    )
+
+    return {
+        "config": _extract_allowlisted_config(entry),
         "paths": {
             "cloud_enabled": coordinator.cloud_enabled,
             "cloud_connected": data.cloud_connected if data else False,
             "gbs_enabled": coordinator.gbs_enabled,
             "gbs_server_running": coordinator.gbs_server.running,
-            "gbs_server_error": coordinator.gbs_server.last_error,
+            "gbs_has_error": bool(coordinator.gbs_server.last_error),
             "local_wss_enabled": coordinator.local_wss_enabled,
             "local_wss_connected": data.local_wss.connected if data else False,
+            "local_wss_has_error": bool(data.local_wss.last_error) if data else False,
         },
-        "device_status": async_redact_data(data.device_status if data else {}, TO_REDACT),
-        "gbs_snapshot": async_redact_data(data.gbs if data else {}, TO_REDACT),
-        "local_wss_driver_state": async_redact_data(
-            data.local_wss.driver_state if data else {}, TO_REDACT
-        ),
-        "latest_cloud_grind": async_redact_data(
-            data.recent_grinds[0] if data and data.recent_grinds else {}, TO_REDACT
-        ),
+        "firmware": {
+            "model": data.model if data else None,
+            "hmi_sw_version": data.hmi_sw_version if data else None,
+            "esp_sw_version": data.esp_sw_version if data else None,
+            "bundle_version": data.bundle_version if data else None,
+            "latest_firmware_version": data.latest_firmware_version if data else None,
+        },
+        "gbs_state": {
+            "connected": bool(gbs.get("connected", False)),
+            "phase": gbs.get("phase"),
+            "shot_running": bool(gbs.get("shot_running", False)),
+            "machine_ready": bool(gbs.get("machine_ready", False)),
+            "base_status": gbs.get("base_status"),
+            "tank_full": gbs.get("tank_full"),
+            "poll_count": gbs.get("poll_count"),
+            "last_reported_in_range": gbs.get("last_reported_in_range"),
+            "last_reported_source": gbs.get("last_reported_source"),
+        },
+        "telemetry_summary": {
+            "has_latest_grind": bool(data and data.latest_grind is not None),
+            "recent_grinds_count": len(data.recent_grinds) if data else 0,
+            "active_error_count": data.active_error_count if data else 0,
+            "standby": status.get("standby"),
+            "disc_health_pct": status.get("discHealth"),
+            "motor_temp_c": status.get("motorTemp"),
+            "local_wss_live_dd_um": data.local_wss.live_dd_um if data else None,
+            "local_wss_grind_state": driver_data.get("grindState"),
+        },
     }
-    return payload
