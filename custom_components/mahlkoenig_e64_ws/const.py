@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mahlkoenig_e64_ws"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 MANUFACTURER = "Mahlkönig"
 DEFAULT_MODEL = "E64 WS"
 
@@ -31,7 +31,6 @@ CLOUD_ADMIN_DEVICE_STATUS_PATH = "/api/admin-service/event/device-status/query"
 CLOUD_ADMIN_DEVICE_SETTINGS_PATH = "/api/admin-service/event/device-settings/query"
 CLOUD_ADMIN_ERROR_EVENTS_PATH = "/api/admin-service/event/error-event/query"
 CLOUD_ADMIN_QUICK_STATS_PATH = "/api/admin-service/stats/store/quick-stats"
-CLOUD_ADMIN_GRIND_REPORT_PATH = "/api/admin-service/report/grind-count-report"
 CLOUD_ADMIN_RECIPES_QUERY_PATH = "/api/admin-service/cloud-recipe/query"
 CLOUD_ADMIN_RECIPES_CREATE_PATH = "/api/admin-service/cloud-recipe/create"
 CLOUD_ADMIN_RECIPES_MERGE_PATH = "/api/admin-service/cloud-recipe/merge"
@@ -83,10 +82,8 @@ LOCAL_DOWNLOAD_DATABASE_PATH = "/rest_api/download_database"
 LOCAL_DOWNLOAD_LOGS_PATH = "/rest_api/download_machine_logs"
 LOCAL_WIFI_INFO_PATH = "/rest_api/get_wifi_info"
 LOCAL_SCAN_WIFI_PATH = "/rest_api/scan_wifi"
-LOCAL_MACHINE_INFO_PATH = "/rest_api/get_machine_info"
 LOCAL_FW_UPDATE_STATE_PATH = "/rest_api/get_fw_update_state"
 LOCAL_REBOOT_PATH = "/rest_api/reboot"
-LOCAL_PING_PATH = "/rest_api/ping"
 LOCAL_VERSION_INFO_PATH = "/includeVersionInfo.php"
 LOCAL_UPLOAD_SPLASH_PATH = "/upload_splash_screen.php"
 LOCAL_DEFAULT_ROLE = "Owner"
@@ -100,7 +97,6 @@ LOCAL_DEV_READ_COMMANDS = (
     "RequestLogMessages",
     "RequestAdcConfig",
 )
-LOCAL_STOCK_GRINDER_ACTIONS = ("EspReset",)
 LOCAL_DEV_GRINDER_ACTIONS = (
     "SetAgsaTargetDdValue",
     "StopAgsa",
@@ -110,6 +106,10 @@ LOCAL_DEV_GRINDER_ACTIONS = (
     "Stop",
     "StartTara",
     "StartCalibration",
+    "CalibrateDdSensor",
+    "CalibrateFan1",
+    "CalibrateFan2",
+    "GbsCreateReport",
     "SetBacklightBrightness",
     "ToggleBacklightPower",
     "NozzleLightRunStandby",

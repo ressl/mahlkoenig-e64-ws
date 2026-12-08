@@ -324,13 +324,13 @@ def test_h5_m4_m5_m6_local_db_alerts_disc_reset_error_containment_and_allowlist(
     assert len(snap_bad.alerts) == 1
     assert "\ufffd" in (snap_bad.alerts[0]["details"] or "")
 
-    # M5 & tail-order: parse_machine_logs_zip returns newest rows & enforces >16 MB zip guard
+    # M5 & newest-first order: parse_machine_logs_zip returns newest rows DESC & enforces >16 MB zip guard
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         lines = ["grind_id,grind_weight"] + [f"{i},{18000 + i}" for i in range(1, 21)]
         zf.writestr("GrindLog.csv", "\n".join(lines))
     parsed = parse_machine_logs_zip(buf.getvalue(), limit=3)
-    assert [r["grind_id"] for r in parsed["grind_logs"]] == ["18", "19", "20"]
+    assert [r["grind_id"] for r in parsed["grind_logs"]] == ["20", "19", "18"]
 
     # Zip bomb guard (>16 MB uncompressed)
     bomb_buf = io.BytesIO()

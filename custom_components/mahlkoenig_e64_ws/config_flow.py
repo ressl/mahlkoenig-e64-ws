@@ -158,15 +158,17 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         serial = str(props.get("serialno") or "").strip() or None
         grinder_name = str(props.get("grindername") or "").strip()
 
-        # Check whether an existing entry already tracks this board serial or host
+        # Check whether an existing entry already tracks this board serial, grinder S/N, or host
         for existing in self._async_current_entries():
             ex_host = str(existing.data.get(CONF_LOCAL_HOST) or "").strip()
             ex_serial = str(existing.data.get(CONF_DEVICE_SERIAL) or "").strip()
             ex_dev_id = str(existing.data.get(CONF_DEVICE_ID) or "").strip()
             ex_uid = str(existing.unique_id or "").strip()
-            if (serial and serial in (ex_serial, ex_dev_id, ex_uid)) or (
-                ex_host and ex_host == host
-            ):
+            coord_data = getattr(getattr(existing, "runtime_data", None), "data", None)
+            ex_board_sn = str(getattr(coord_data, "board_serial", "") or "").strip()
+            ex_runtime_sn = str(getattr(coord_data, "serial", "") or "").strip()
+            known_ids = {s for s in (ex_serial, ex_dev_id, ex_uid, ex_board_sn, ex_runtime_sn) if s}
+            if (serial and serial in known_ids) or (ex_host and ex_host == host):
                 if existing.data.get(CONF_ENABLE_LOCAL_WSS) and ex_host != host:
                     # Guard against unauthenticated mDNS spoofing: require a pinned TLS cert
                     # AND verify the new IP presents a matching fingerprint before repointing.
@@ -561,7 +563,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             ssl_context=ssl_ctx,
         )
         try:
-            snap = await client.async_fetch_snapshot()
+            snap = await client.async_fetch_snapshot(include_config=True)
         except LocalWssAuthError as err:
             _LOGGER.warning("E64 WS local auth failed for %s:%s: %s", host, port, err)
             return "invalid_local_auth", str(err)[:220]
@@ -587,13 +589,31 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         else:
             self._data.pop(CONF_LOCAL_CERTIFICATE, None)
 
-        mi = (
-            snap.machine_info.get("data")
-            if isinstance(snap.machine_info.get("data"), dict)
-            else snap.machine_info
-        )
-        if isinstance(mi, dict) and mi.get("serial") and not self._data.get(CONF_DEVICE_SERIAL):
-            self._data[CONF_DEVICE_SERIAL] = str(mi["serial"])
+        # Populate CONF_DEVICE_SERIAL from RequestDriverConfig.data.grinderSn (matches Cloud S/N),
+        # falling back to RequestNachineInfo or /includeVersionInfo.php board_serial.
+        if not self._data.get(CONF_DEVICE_SERIAL):
+            cfg = (
+                snap.driver_config.get("data")
+                if isinstance(snap.driver_config.get("data"), dict)
+                else snap.driver_config
+            )
+            mi = (
+                snap.machine_info.get("data")
+                if isinstance(snap.machine_info.get("data"), dict)
+                else snap.machine_info
+            )
+            discovered_serial = (
+                (str(cfg.get("grinderSn") or "").strip() if isinstance(cfg, dict) else "")
+                or (str(mi.get("serial") or "").strip() if isinstance(mi, dict) else "")
+            )
+            if not discovered_serial:
+                try:
+                    vinfo = await client.async_get_version_info()
+                except LocalWssError:
+                    vinfo = {}
+                discovered_serial = str(vinfo.get("board_serial") or "").strip()
+            if discovered_serial:
+                self._data[CONF_DEVICE_SERIAL] = discovered_serial
         return None, ""
 
     async def async_step_local_wss(

@@ -8,10 +8,10 @@ Only explicitly allowlisted non-PII settings are exposed in `safe_settings`.
 
 from __future__ import annotations
 
-from collections import deque
 import csv
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+import heapq
 import io
 import json
 import sqlite3
@@ -714,14 +714,45 @@ def parse_local_database_bytes(
             conn.close()
 
 
+def _select_newest_csv_rows(
+    reader: csv.DictReader[str], id_col: str, limit: int
+) -> list[dict[str, Any]]:
+    """Stream CSV rows keeping the top-`limit` newest rows in O(limit) memory (DESC order).
+
+    Order-agnostic: handles stock E64 WS firmware's native `ORDER BY id DESC` CSVs as well as
+    ascending CSVs, always returning rows sorted newest-first by numeric `id_col`.
+    Falls back to the first `limit` rows (native DESC order) when no numeric IDs exist.
+    """
+    heap: list[tuple[int, int, dict[str, Any]]] = []
+    fallback_first: list[dict[str, Any]] = []
+    for seq, row in enumerate(reader):
+        row_dict = dict(row)
+        if len(fallback_first) < limit:
+            fallback_first.append(row_dict)
+        raw_id = row_dict.get(id_col)
+        parsed_id = _safe_int(raw_id)
+        if parsed_id is None:
+            continue
+        item = (parsed_id, -seq, row_dict)
+        if len(heap) < limit:
+            heapq.heappush(heap, item)
+        elif parsed_id > heap[0][0]:
+            heapq.heapreplace(heap, item)
+
+    if heap:
+        heap.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [row for _, _, row in heap]
+    return fallback_first
+
+
 def parse_machine_logs_zip(zip_bytes: bytes, *, limit: int = 50) -> dict[str, Any]:
-    """Parse the ZIP archive from `/rest_api/download_machine_logs` into structured lists."""
+    """Parse the ZIP archive from `/rest_api/download_machine_logs` into newest-first lists."""
     if not zip_bytes or not zip_bytes.startswith(b"PK"):
         raise LocalDatabaseError("Downloaded machine logs payload is not a valid ZIP archive")
 
     limit = max(1, min(500, int(limit)))
-    grind_logs: deque[dict[str, Any]] = deque(maxlen=limit)
-    service_logs: deque[dict[str, Any]] = deque(maxlen=limit)
+    grind_logs: list[dict[str, Any]] = []
+    service_logs: list[dict[str, Any]] = []
     files: list[str] = []
 
     try:
@@ -739,15 +770,11 @@ def parse_machine_logs_zip(zip_bytes: bytes, *, limit: int = 50) -> dict[str, An
                     continue
                 raw_text = zf.read(info).decode("utf-8", errors="replace")
                 reader = csv.DictReader(io.StringIO(raw_text))
-                # Keep the NEWEST `limit` rows (tail of chronological CSV)
-                tail_rows: deque[dict[str, Any]] = deque(maxlen=limit)
-                for row in reader:
-                    tail_rows.append(dict(row))
                 low = name.lower()
                 if "grindlog" in low:
-                    grind_logs.extend(tail_rows)
+                    grind_logs.extend(_select_newest_csv_rows(reader, "grind_id", limit))
                 elif "servicelog" in low:
-                    service_logs.extend(tail_rows)
+                    service_logs.extend(_select_newest_csv_rows(reader, "event_id", limit))
     except LocalDatabaseError:
         raise
     except (
@@ -761,8 +788,16 @@ def parse_machine_logs_zip(zip_bytes: bytes, *, limit: int = 50) -> dict[str, An
     ) as err:
         raise LocalDatabaseError(f"Corrupt or unsupported machine logs ZIP archive: {err}") from err
 
+    # If multiple CSV files of the same type existed, keep newest `limit` overall
+    if len(grind_logs) > limit:
+        grind_logs.sort(key=lambda r: _safe_int(r.get("grind_id")) or -1, reverse=True)
+        grind_logs = grind_logs[:limit]
+    if len(service_logs) > limit:
+        service_logs.sort(key=lambda r: _safe_int(r.get("event_id")) or -1, reverse=True)
+        service_logs = service_logs[:limit]
+
     return {
         "files": files,
-        "grind_logs": list(grind_logs),
-        "service_logs": list(service_logs),
+        "grind_logs": grind_logs,
+        "service_logs": service_logs,
     }

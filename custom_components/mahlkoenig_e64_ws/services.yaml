@@ -438,6 +438,10 @@ send_dev_wss_action:
             - StartGrindManual
             - Stop
             - StartCalibration
+            - CalibrateDdSensor
+            - CalibrateFan1
+            - CalibrateFan2
+            - GbsCreateReport
             - SetBacklightBrightness
             - ToggleBacklightPower
             - NozzleLightRunStandby

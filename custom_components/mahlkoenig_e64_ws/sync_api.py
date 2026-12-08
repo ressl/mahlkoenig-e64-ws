@@ -18,7 +18,6 @@ from .const import (
     CLOUD_ADMIN_ERROR_EVENTS_PATH,
     CLOUD_ADMIN_FIRMWARE_QUERY_PATH,
     CLOUD_ADMIN_GRIND_EVENTS_PATH,
-    CLOUD_ADMIN_GRIND_REPORT_PATH,
     CLOUD_ADMIN_MY_PROFILE_PATH,
     CLOUD_ADMIN_NOTIF_MARK_READ_PATH,
     CLOUD_ADMIN_NOTIF_QUERY_PATH,
@@ -529,25 +528,6 @@ class MahlkoenigSyncApiClient:
             if isinstance(items[0], dict):
                 return items[0]
         return None
-
-    async def async_get_grind_count_report(
-        self, *, lookback_days: int = CLOUD_LOOKBACK_DAYS
-    ) -> dict[str, Any] | None:
-        """Fetch Commercial grind-count-report (HTTP 403 on Home/Consumer accounts)."""
-        from_iso = (
-            datetime.now(UTC) - timedelta(days=lookback_days)
-        ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        body: dict[str, Any] = {
-            "cloudDateRange": {"from": from_iso, "to": None},
-        }
-        if self.device_id:
-            body["deviceId"] = self.device_id
-        if self.store_id is not None:
-            body["storeId"] = int(self.store_id)
-        if self.company_id is not None:
-            body["companyId"] = int(self.company_id)
-        data = await self._async_request("POST", CLOUD_ADMIN_GRIND_REPORT_PATH, json_body=body)
-        return data if isinstance(data, dict) else None
 
     async def async_get_cloud_recipes(self, *, model: str | None = None) -> list[dict[str, Any]]:
         """Fetch Mahlkönig Sync Cloud Recipes."""

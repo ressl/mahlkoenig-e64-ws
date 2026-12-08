@@ -46,7 +46,6 @@ from .const import (
     LOCAL_FW_UPDATE_STATE_PATH,
     LOCAL_LOGIN_PATH,
     LOCAL_LOGS_MAX_BYTES,
-    LOCAL_MACHINE_INFO_PATH,
     LOCAL_READ_ONLY_COMMANDS,
     LOCAL_REBOOT_PATH,
     LOCAL_SCAN_WIFI_PATH,
@@ -169,7 +168,8 @@ def parse_version_info_html(raw_html: str) -> dict[str, Any]:
                 if m:
                     major, minor, build = int(m.group(1)), int(m.group(2)), int(m.group(3))
                     result["hmi_sw_version"] = f"V{major:02d}.{minor:02d}-{build}"
-                    result["bundle_version"] = str(major * 10_000_000 + minor * 10_000 + build)
+                    result["bundle_version"] = f"{major}.{minor}.{build}"
+                    result["version_int"] = str(major * 10_000_000 + minor * 10_000 + build)
                 if "(development)" in val.lower():
                     result["rootfs_type"] = "development"
                 elif "(custom)" in val.lower():
@@ -530,17 +530,6 @@ class E64WsLocalWssClient:
         )
         return parse_version_info_html(raw.decode("utf-8", errors="replace"))
 
-    async def async_get_machine_info_rest(self) -> dict[str, Any]:
-        """Fetch basic grinder type (`POST /rest_api/get_machine_info`, no auth required)."""
-        raw = await self._async_https_request_bytes(
-            "POST", LOCAL_MACHINE_INFO_PATH, require_auth=False, max_bytes=32 * 1024
-        )
-        try:
-            parsed = json.loads(raw.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError as err:
-            raise LocalWssError(f"Invalid JSON from {LOCAL_MACHINE_INFO_PATH}: {err}") from None
-        return parsed if isinstance(parsed, dict) else {}
-
     async def async_download_database(self) -> bytes:
         """Download the checkpointed SQLite DB (`POST /rest_api/download_database`)."""
         return await self._async_https_request_bytes(
@@ -649,15 +638,23 @@ class E64WsLocalWssClient:
             data=form,
             retry_auth=retry_auth,
         )
+        # Stock /app/www/upload_splash_screen.php appends a stray trailing '@' after '?>',
+        # so decode the first JSON object with raw_decode() rather than strict json.loads().
+        text = raw.decode("utf-8", errors="replace").lstrip()
+        obj_start = text.find("{")
+        if obj_start == -1:
+            raise LocalWssError(f"Invalid JSON from {LOCAL_UPLOAD_SPLASH_PATH}: no JSON object")
         try:
-            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            parsed, _ = json.JSONDecoder().raw_decode(text, obj_start)
         except json.JSONDecodeError as err:
             raise LocalWssError(f"Invalid JSON from {LOCAL_UPLOAD_SPLASH_PATH}: {err}") from None
-        if isinstance(parsed, dict) and parsed.get("error"):
+        if not isinstance(parsed, dict):
+            raise LocalWssError(f"Invalid JSON from {LOCAL_UPLOAD_SPLASH_PATH}: expected object")
+        if parsed.get("error"):
             raise LocalWssError(
                 f"Splash screen upload rejected: {parsed.get('message') or parsed}"
             )
-        return parsed if isinstance(parsed, dict) else {"upload_done": True}
+        return parsed
 
     # ── Local WSS Telemetry & Stock/Opt-In Actions (:9997) ───────────────────
 
@@ -749,6 +746,11 @@ class E64WsLocalWssClient:
                     token=token,
                 )
                 if parsed is not None:
+                    data_obj = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+                    if data_obj.get("success") is False or parsed.get("success") is False:
+                        raise LocalWssError(
+                            f"Grinder rejected GrinderAction ({action_data.get('actionType')}): {parsed}"
+                        )
                     return parsed
                 if close_after_send_ok:
                     return {

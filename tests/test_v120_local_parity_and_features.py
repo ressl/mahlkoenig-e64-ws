@@ -333,7 +333,8 @@ def test_parse_machine_logs_zip_version_html_cloud_errors_and_hardware_faults() 
     vinfo = parse_version_info_html(SAMPLE_VERSION_HTML)
     assert vinfo["board_serial"] == "3BFC59"
     assert vinfo["hmi_sw_version"] == "V01.16-24"
-    assert vinfo["bundle_version"] == "10160024"
+    assert vinfo["bundle_version"] == "1.16.24"
+    assert vinfo["version_int"] == "10160024"
     assert vinfo["board_revision"] == "HEM-HSG-HMI-P01.300"
     assert vinfo["rootfs_type"] == "custom"
 
@@ -727,7 +728,7 @@ async def test_local_only_full_parity_entities_services_ws_and_privacy(
         assert dev is not None
         assert dev.serial_number == "28L0011143"
         assert dev.hw_version == "HEM-HSG-HMI-P01.300"
-        assert dev.sw_version == "10160024"
+        assert dev.sw_version == "1.16.24"
         assert ("mac", "04:b2:47:8a:70:9c") in dev.connections
 
         # Local recipe select & GbS status select + target temp number

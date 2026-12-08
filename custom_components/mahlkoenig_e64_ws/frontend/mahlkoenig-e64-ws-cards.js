@@ -1,4 +1,4 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.3)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.4)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
  * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
@@ -11,7 +11,7 @@
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
-  const VERSION = "1.2.3";
+  const VERSION = "1.2.4";
 
   const TRACKED_TRANSLATION_KEYS = new Set([
     "grind_setting",

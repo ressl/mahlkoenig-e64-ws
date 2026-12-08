@@ -171,6 +171,9 @@ class LocalRecipeSelect(MahlkoenigE64WsEntity, SelectEntity):
                     "brew_time_target_s": r.get("brew_time_target_s"),
                     "brew_weight_target_g": r.get("brew_weight_target_g"),
                     "cloud_recipe_id": r.get("cloud_recipe_id"),
+                    "gbs_target_um": r.get("gbs_target_um"),
+                    "gbs_init_um": r.get("gbs_init_um"),
+                    "gbs_mode": r.get("gbs_mode"),
                 }
         return None
 
