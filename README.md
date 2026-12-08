@@ -2,10 +2,10 @@
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ressl&repository=mahlkoenig-e64-ws&category=integration)
 [![GitHub Release](https://badgen.net/github/tag/ressl/mahlkoenig-e64-ws?color=E09F3E&label=release)](https://github.com/ressl/mahlkoenig-e64-ws/releases)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2025.8%2B-18BCF2.svg)](https://www.home-assistant.io/)
+[![HACS Custom](https://badgen.net/badge/HACS/Custom/41BDF5)](https://hacs.xyz/)
+[![Home Assistant](https://badgen.net/badge/Home%20Assistant/2025.8%2B/18BCF2)](https://www.home-assistant.io/)
 [![Validate](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml/badge.svg)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
+[![License: MIT](https://badgen.net/badge/License/MIT/purple)](LICENSE)
 
 Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency Lovelace Custom Cards with visual `<ha-form>` UI editors**, **Barista Dashboards**, and **Automation Blueprints** for the **Mahlkönig E64 WS** espresso grinder — combining **all three official stock-firmware communication paths** freely in a single unified device.
 
