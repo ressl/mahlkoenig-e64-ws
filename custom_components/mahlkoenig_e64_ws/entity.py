@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DEFAULT_MODEL, DOMAIN, MANUFACTURER
+from .const import CLOUD_BASE_URL, CONF_LOCAL_HOST, DEFAULT_MODEL, DOMAIN, MANUFACTURER
 from .coordinator import MahlkoenigE64WsCoordinator
 
 
@@ -23,14 +23,22 @@ class MahlkoenigE64WsEntity(CoordinatorEntity[MahlkoenigE64WsCoordinator]):
     def device_info(self) -> DeviceInfo:
         """Return Home Assistant Device Registry info enriched from Cloud/Local WSS."""
         data = self.coordinator.data
-        sw_version = None
-        if data:
-            sw_version = data.bundle_version or data.hmi_sw_version
-        return DeviceInfo(
+        local_host = str(self._entry.data.get(CONF_LOCAL_HOST) or "").strip()
+        config_url = (
+            f"https://{local_host}"
+            if self.coordinator.local_wss_enabled and local_host
+            else CLOUD_BASE_URL
+        )
+        info = DeviceInfo(
             identifiers={(DOMAIN, self._entry.entry_id)},
             manufacturer=MANUFACTURER,
             name=(data.device_name if data else None) or self._entry.title,
             model=(data.model if data else None) or DEFAULT_MODEL,
-            serial_number=data.serial if data else None,
-            sw_version=sw_version,
+            configuration_url=config_url,
         )
+        if data and data.serial:
+            info["serial_number"] = data.serial
+        sw_version = (data.bundle_version or data.hmi_sw_version) if data else None
+        if sw_version:
+            info["sw_version"] = sw_version
+        return info

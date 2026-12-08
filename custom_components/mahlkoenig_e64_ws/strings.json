@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Mahlkönig E64 WS — Choose Communication Paths",
-        "description": "Enable any combination of the three official stock-firmware paths: Mahlkönig Sync Cloud (telemetry, burr health, cloud recipes), Local Grind-by-Sync ('Xenia' M2M server for automatic burr adjustment & MARO Model 1 Auto-Sync), and Local On-Grinder WSS (live burr µm over LAN).",
+        "description": "Enable any combination of the three official stock-firmware paths: Mahlkönig Sync Cloud (telemetry, burr health, cloud recipes), Local Grind-by-Sync ('Xenia' M2M server for automatic burr adjustment & MARO Model 1 Auto-Sync), and Local On-Grinder WSS (live burr µm over LAN with TLS certificate pinning).",
         "data": {
           "device_name": "Grinder Name",
           "enable_cloud": "Enable Mahlkönig Sync Cloud API (sync.mahlkoenig.com)",
@@ -42,13 +42,52 @@
       },
       "local_wss": {
         "title": "Local On-Grinder HTTPS / WSS Live Telemetry",
-        "description": "Connect directly to your E64 WS over LAN for live micrometer burr distance (µm). Requires an Owner password set on the grinder's local settings (min. 8 chars, upper+lower+digit).{error_detail}",
+        "description": "Connect directly to your E64 WS over LAN for live micrometer burr distance (µm) with TLS certificate pinning (TOFU). Requires an Owner password set on the grinder's local settings. Leave Owner Password blank when updating an existing connection to keep the saved password.{error_detail}",
         "data": {
           "local_host": "Grinder IP Address / Hostname",
           "local_wss_port": "WSS Port (default 9997)",
           "local_role": "Login Role (default Owner)",
-          "local_password": "Owner Password",
-          "local_verify_ssl": "Verify TLS Certificate (disable for stock self-signed cert)"
+          "local_password": "Owner Password"
+        }
+      },
+      "trust_certificate": {
+        "title": "Verify Mahlkönig E64 WS TLS Certificate",
+        "description": "Before sending your grinder Owner password, confirm every live TLS certificate presented by **{host}** so Home Assistant can pin and trust it:\n\n{cert_details}{error_detail}"
+      },
+      "certificate_changed": {
+        "title": "Mahlkönig E64 WS TLS Certificate Changed",
+        "description": "**Security warning:** The grinder at **{host}** presented a new or changed TLS certificate. No credentials were sent yet. This is expected after a firmware update, but could also indicate another device at this address.\n\n- **Previously pinned SHA-256:** `{old_fingerprint}`\n\n{cert_details}\n\nOnly click **Submit** if you trust all listed certificates.{error_detail}"
+      },
+      "reconfigure": {
+        "title": "Reconfigure Mahlkönig E64 WS",
+        "description": "Add, update, or disable any of the three E64 WS communication paths (Sync Cloud, Local Grind-by-Sync, or Local On-Grinder WSS) without losing your entity history.",
+        "menu_options": {
+          "cloud": "Configure / Update Mahlkönig Sync Cloud",
+          "gbs": "Configure / Update Local Grind-by-Sync ('Xenia' M2M)",
+          "local_wss": "Configure / Update Local On-Grinder WSS (Host, Password & TLS Pin)",
+          "disable_cloud": "Disable Mahlkönig Sync Cloud",
+          "disable_gbs": "Disable Local Grind-by-Sync Server",
+          "disable_local_wss": "Disable Local On-Grinder WSS"
+        }
+      },
+      "disable_cloud": {
+        "title": "Disable Mahlkönig Sync Cloud",
+        "description": "Confirm removing Sync Cloud credentials from this integration. Your enabled local paths (Grind-by-Sync and/or Local WSS) will continue running."
+      },
+      "disable_gbs": {
+        "title": "Disable Local Grind-by-Sync Server",
+        "description": "Confirm disabling the local Grind-by-Sync ('Xenia' M2M) HTTP server. Your other enabled paths will remain active."
+      },
+      "disable_local_wss": {
+        "title": "Disable Local On-Grinder WSS",
+        "description": "Confirm removing Local On-Grinder WSS host, password, and pinned TLS certificate. Your other enabled paths will remain active."
+      },
+      "reauth_menu": {
+        "title": "Re-authenticate Mahlkönig E64 WS",
+        "description": "Select which connection needs updated credentials or TLS certificate confirmation.",
+        "menu_options": {
+          "reauth_confirm": "Update Mahlkönig Sync Cloud Password",
+          "local_wss": "Update Local On-Grinder WSS Password / TLS Certificate"
         }
       },
       "reauth_confirm": {
@@ -64,19 +103,23 @@
       "invalid_auth": "Invalid Mahlkönig Sync email or password.",
       "cannot_connect": "Could not reach sync.mahlkoenig.com. Please check internet connectivity.",
       "invalid_store_id": "Store ID must be a positive integer.",
+      "invalid_host": "Invalid IP address or hostname.",
+      "invalid_certificate": "The E64 WS presented an invalid or expired TLS certificate. See details above.",
       "invalid_local_auth": "Local grinder login failed. Verify the Owner password set on your E64 WS.",
       "cannot_connect_local": "Could not connect to the E64 WS over LAN HTTPS/WSS. Check IP address and Wi-Fi."
     },
     "abort": {
       "already_configured": "This Mahlkönig E64 WS is already configured.",
-      "reauth_successful": "Re-authentication with Mahlkönig Sync succeeded."
+      "reauth_successful": "Re-authentication with Mahlkönig E64 WS succeeded.",
+      "reconfigure_successful": "Mahlkönig E64 WS configuration updated successfully.",
+      "unknown": "An unexpected error prevented the configuration flow from continuing."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Mahlkönig E64 WS Options",
-        "description": "Adjust polling intervals, burr wear alert threshold, local Grind-by-Sync server settings, and MARO Model 1 Auto-Sync.",
+        "description": "Adjust polling intervals, burr wear alert threshold, local Grind-by-Sync server settings, and MARO Model 1 Auto-Sync. Use Reconfigure on the integration to change Cloud or Local WSS credentials.",
         "data": {
           "scan_interval": "Fast poll interval (seconds)",
           "stats_scan_interval": "Stats & errors poll interval (seconds)",
@@ -127,13 +170,36 @@
       "active_errors": { "name": "Active errors" },
       "last_error": { "name": "Last error" },
       "unread_notifications": { "name": "Unread notifications" },
-      "gbs_phase": { "name": "Grind-by-Sync phase" },
+      "gbs_phase": {
+        "name": "Grind-by-Sync phase",
+        "state": {
+          "idle": "Idle",
+          "running": "Brewing",
+          "finishing": "Adjusting burrs",
+          "disabled": "Disabled"
+        }
+      },
       "gbs_target_weight": { "name": "GbS target yield" },
       "gbs_filter": { "name": "GbS filter" },
       "gbs_last_reported_time": { "name": "GbS last shot time" },
       "gbs_last_reported_weight": { "name": "GbS last shot yield" },
       "gbs_grinder_ip": { "name": "GbS grinder IP" },
       "gbs_last_poll": { "name": "GbS last poll" }
+    },
+    "event": {
+      "grind_event": {
+        "name": "Grind event",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "grind_completed": "Grind completed (Cloud)",
+              "gbs_grind": "GbS grind received",
+              "gbs_brew_started": "GbS brew started",
+              "gbs_shot_reported": "GbS shot reported"
+            }
+          }
+        }
+      }
     },
     "binary_sensor": {
       "cloud_connected": { "name": "Sync Cloud connected" },
@@ -168,6 +234,66 @@
     },
     "update": {
       "firmware": { "name": "Firmware" }
+    }
+  },
+  "exceptions": {
+    "invalid_local_auth": {
+      "message": "The Mahlkönig E64 WS at {host} rejected the local Owner password. Re-authenticate via Settings → Devices & Services → Mahlkönig E64 WS."
+    },
+    "local_wss_certificate_mismatch": {
+      "message": "The TLS certificate presented by the Mahlkönig E64 WS at {host} does not match the pinned certificate. Inspect and trust the new certificate via Repairs or Reconfigure."
+    }
+  },
+  "issues": {
+    "local_wss_certificate_expiring": {
+      "title": "Mahlkönig E64 WS local TLS certificate expiring soon",
+      "description": "The pinned local TLS certificate for **{name}** expires on **{date}**. After updating the grinder firmware or certificate, open **Settings → Devices & Services → Mahlkönig E64 WS → Reconfigure** to pin the new certificate."
+    },
+    "local_wss_certificate_expired": {
+      "title": "Mahlkönig E64 WS local TLS certificate expired",
+      "description": "The pinned local TLS certificate for **{name}** expired on **{date}**. Update the grinder firmware or certificate, then open **Settings → Devices & Services → Mahlkönig E64 WS → Reconfigure → Local On-Grinder WSS** to inspect and pin the new certificate."
+    },
+    "local_wss_certificate_mismatch": {
+      "title": "Mahlkönig E64 WS TLS certificate mismatch ({name} at {host})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Verify changed Mahlkönig E64 WS TLS certificate",
+            "description": "**Security warning:** **{name}** at `{host}` presented a new or changed TLS certificate. No Owner password or token was transmitted.\n\nThis is expected after a grinder firmware update, but could also indicate another device at this IP address.\n\n- **Previously pinned SHA-256:** `{old_fingerprint}`\n\n{cert_details}\n\nOnly click **Submit** if you trust all listed certificates and want to pin them.\n\n{error_detail}"
+          }
+        },
+        "error": {
+          "cannot_connect_local": "Could not reach the Mahlkönig E64 WS over LAN HTTPS/WSS. Make sure the grinder is powered on and click Submit again.",
+          "invalid_certificate": "The Mahlkönig E64 WS presented an invalid or expired TLS certificate. See details above.",
+          "invalid_local_auth": "The Mahlkönig E64 WS rejected the saved Owner password. Update it via Settings → Devices & Services → Mahlkönig E64 WS → Reconfigure."
+        },
+        "abort": {
+          "entry_not_found": "The associated Mahlkönig E64 WS configuration entry no longer exists or has Local WSS disabled."
+        }
+      }
+    },
+    "local_wss_tls_unpinned": {
+      "title": "Mahlkönig E64 WS local TLS certificate not yet pinned ({name})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Verify & pin Mahlkönig E64 WS TLS certificate",
+            "description": "**Security notice:** **{name}** at `{host}` was upgraded from an earlier version and does not yet have a pinned TLS certificate. Home Assistant will not transmit your grinder Owner password until you verify and pin every live certificate below.\n\nVerify that `{host}` is your Mahlkönig E64 WS before clicking **Submit**:\n\n{cert_details}\n\n{error_detail}"
+          }
+        },
+        "error": {
+          "cannot_connect_local": "Could not reach the Mahlkönig E64 WS over LAN HTTPS/WSS. Make sure the grinder is powered on and click Submit again.",
+          "invalid_certificate": "The Mahlkönig E64 WS presented an invalid or expired TLS certificate. See details above.",
+          "invalid_local_auth": "The Mahlkönig E64 WS rejected the saved Owner password. Update it via Settings → Devices & Services → Mahlkönig E64 WS → Reconfigure."
+        },
+        "abort": {
+          "entry_not_found": "The associated Mahlkönig E64 WS configuration entry no longer exists or has Local WSS disabled."
+        }
+      }
+    },
+    "gbs_port_bind_failed": {
+      "title": "Local Grind-by-Sync server could not bind port {port}",
+      "description": "The embedded Grind-by-Sync ('Xenia' M2M) HTTP server for **{name}** could not bind port **{port}** (`{error}`). Free port {port} or select another port in **Settings → Devices & Services → Mahlkönig E64 WS → Configure** and reverse-proxy `/api/v2/*` to it."
     }
   }
 }

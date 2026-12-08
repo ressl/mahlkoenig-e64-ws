@@ -1,0 +1,93 @@
+{
+  "entity": {
+    "sensor": {
+      "grind_setting": {
+        "default": "mdi:grain"
+      },
+      "grind_setting_live": {
+        "default": "mdi:dialpad"
+      },
+      "live_scale_weight": {
+        "default": "mdi:scale"
+      },
+      "live_grinder_state": {
+        "default": "mdi:state-machine"
+      },
+      "gbs_phase": {
+        "default": "mdi:sync-circle",
+        "state": {
+          "idle": "mdi:sync",
+          "running": "mdi:coffee",
+          "finishing": "mdi:check-circle-outline",
+          "disabled": "mdi:sync-off"
+        }
+      },
+      "disc_health": {
+        "default": "mdi:disc"
+      },
+      "motor_temperature": {
+        "default": "mdi:thermometer"
+      }
+    },
+    "event": {
+      "grind_event": {
+        "default": "mdi:grain"
+      }
+    },
+    "binary_sensor": {
+      "machine_ready_for_gbs": {
+        "default": "mdi:coffee-maker-check-outline"
+      },
+      "standby_active": {
+        "default": "mdi:power-sleep"
+      },
+      "last_grind_successful": {
+        "default": "mdi:check-circle-outline"
+      }
+    },
+    "switch": {
+      "maro_auto_sync": {
+        "default": "mdi:sync"
+      },
+      "gbs_machine_ready": {
+        "default": "mdi:coffee-maker-outline"
+      },
+      "gbs_tank_full": {
+        "default": "mdi:water-check"
+      }
+    },
+    "button": {
+      "force_refresh": {
+        "default": "mdi:refresh"
+      },
+      "gbs_arm_shot": {
+        "default": "mdi:play-circle-outline"
+      },
+      "gbs_abort_shot": {
+        "default": "mdi:stop-circle-outline"
+      },
+      "mark_notifications_read": {
+        "default": "mdi:bell-check-outline"
+      }
+    },
+    "number": {
+      "burr_health_threshold": {
+        "default": "mdi:disc-alert"
+      },
+      "gbs_finishing_hold": {
+        "default": "mdi:timer-pause-outline"
+      },
+      "gbs_shot_window": {
+        "default": "mdi:timer-sand"
+      },
+      "gbs_machine_temp": {
+        "default": "mdi:thermometer-water"
+      }
+    },
+    "select": {
+      "cloud_recipe": {
+        "default": "mdi:book-open-page-variant"
+      }
+    }
+  }
+}

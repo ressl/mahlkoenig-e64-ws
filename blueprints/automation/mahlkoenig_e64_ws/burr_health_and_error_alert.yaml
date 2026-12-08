@@ -1,25 +1,30 @@
 blueprint:
-  name: "Mahlkönig E64 WS — Burr Health & Error Alert"
+  name: "Mahlkönig E64 WS – Burr Health & Error Alert"
   description: >
     Sends a notification whenever the E64 WS reports an active grinder error or
     burr disc health drops below your configured warning threshold.
   domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  source_url: https://github.com/ressl/mahlkoenig-e64-ws/blob/main/blueprints/automation/mahlkoenig_e64_ws/burr_health_and_error_alert.yaml
   input:
     burr_due_sensor:
       name: Burr Replacement Due binary sensor
       selector:
         entity:
           domain: binary_sensor
+          integration: mahlkoenig_e64_ws
     error_sensor:
       name: Active Error binary sensor
       selector:
         entity:
           domain: binary_sensor
+          integration: mahlkoenig_e64_ws
     notify_service:
       name: Notification service
       description: e.g. notify.mobile_app_iphone
       selector:
-        text:
+        text: {}
 
 mode: single
 
@@ -27,10 +32,16 @@ triggers:
   - trigger: state
     entity_id: !input burr_due_sensor
     to: "on"
+    not_from:
+      - "unavailable"
+      - "unknown"
     id: burr_due
   - trigger: state
     entity_id: !input error_sensor
     to: "on"
+    not_from:
+      - "unavailable"
+      - "unknown"
     id: active_error
 
 actions:
@@ -39,7 +50,7 @@ actions:
       title: "Mahlkönig E64 WS Hinweis"
       message: >
         {% if trigger.id == 'burr_due' %}
-          Mahlscheiben-Zustand hat die Warnschwelle erreicht — bitte Mahlscheiben prüfen.
+          Mahlscheiben-Zustand hat die Warnschwelle erreicht. Bitte Mahlscheiben prüfen.
         {% else %}
           Die Mahlkönig E64 WS meldet einen aktiven Fehler in der Sync Cloud.
         {% endif %}

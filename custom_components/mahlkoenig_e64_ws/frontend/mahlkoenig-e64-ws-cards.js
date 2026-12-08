@@ -1,6 +1,6 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.0.0)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.1.0)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
- * Cards:
+ * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
  *   2. custom:mahlkoenig-e64-ws-gbs-card       — Interactive Grind-by-Sync & MARO Auto-Sync control
  *   3. custom:mahlkoenig-e64-ws-history-card   — Grind setting sparkline & recent grinds table
@@ -11,6 +11,27 @@
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
+  const VERSION = "1.1.0";
+
+  const TRACKED_TRANSLATION_KEYS = new Set([
+    "grind_setting",
+    "grind_setting_live",
+    "live_scale_weight",
+    "live_grinder_state",
+    "dose_weight",
+    "last_grind",
+    "disc_health",
+    "motor_temperature",
+    "grinds_today",
+    "gbs_phase",
+    "gbs_last_reported_time",
+    "gbs_grinder_connected",
+    "gbs_shot_running",
+    "local_wss_connected",
+    "cloud_connected",
+    "maro_auto_sync",
+    "cloud_recipes_count",
+  ]);
 
   const esc = (v) =>
     String(v ?? "")
@@ -32,11 +53,41 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
-  const findEntity = (hass, domain, suffix) => {
+  const computeEntityStamp = (hass) => {
+    if (!hass || !hass.states) return "";
+    const entitiesMap = hass.entities;
+    let keys;
+    if (entitiesMap && typeof entitiesMap === "object" && Object.keys(entitiesMap).length > 0) {
+      keys = Object.keys(hass.states).filter((id) => {
+        const meta = entitiesMap[id];
+        return (
+          meta &&
+          meta.platform === DOMAIN &&
+          (!meta.translation_key || TRACKED_TRANSLATION_KEYS.has(meta.translation_key))
+        );
+      });
+    } else {
+      const trackedRe =
+        /^(?:sensor|binary_sensor|switch)\.(?:[a-z0-9_]+_)?(?:mahlkonig|mahlkoenig)_e64_ws_(?:grind_setting|grind_setting_live_wss|live_scale_weight|grinder_state_live_wss|dose_weight|last_grind|burr_health|motor_temperature|grinds_today|grind_by_sync_phase|gbs_grinder_connected|gbs_shot_running|local_wss_connected|sync_cloud_connected|maro_model_1_auto_sync|cloud_recipes)$/;
+      keys = Object.keys(hass.states).filter((id) => trackedRe.test(id));
+    }
+    return keys
+      .map((k) => `${k}:${hass.states[k]?.state}:${hass.states[k]?.last_updated}`)
+      .join("|");
+  };
+
+  const findEntityByKey = (hass, translationKey, fallbackSuffix) => {
     if (!hass || !hass.states) return null;
-    const prefix = `${domain}.`;
+    const entitiesMap = hass.entities;
+    if (entitiesMap && typeof entitiesMap === "object") {
+      for (const [id, meta] of Object.entries(entitiesMap)) {
+        if (meta && meta.platform === DOMAIN && meta.translation_key === translationKey) {
+          return hass.states[id] || null;
+        }
+      }
+    }
     for (const [id, st] of Object.entries(hass.states)) {
-      if (id.startsWith(prefix) && id.includes(DOMAIN) && id.endsWith(suffix)) {
+      if ((id.includes("mahlkonig_e64_ws") || id.includes(DOMAIN)) && id.endsWith(fallbackSuffix)) {
         return st;
       }
     }
@@ -59,6 +110,7 @@
       --mk-blue: #4ea8de;
     }
     ha-card {
+      display: block;
       background: var(--mk-bg);
       color: var(--mk-text);
       border-radius: var(--ha-card-border-radius, 16px);
@@ -172,29 +224,197 @@
     }
   `;
 
-  // ── 1. Overview Hero Card ──────────────────────────────────────────────────
-  class MahlkoenigOverviewCard extends HTMLElement {
+  // ── Shared Visual <ha-form> Card Config Editor ─────────────────────────────
+  class MahlkoenigCardEditor extends HTMLElement {
     constructor() {
       super();
       this.attachShadow({ mode: "open" });
       this._config = {};
-      this._overview = null;
-      this._lastFetch = 0;
+      this._hass = null;
+      this._form = null;
+    }
+
+    connectedCallback() {
+      this._ensureForm();
+      if (!customElements.get("ha-form")) {
+        try {
+          customElements.get("hui-button-card")?.getConfigElement?.();
+        } catch (_err) {
+          // Best-effort preload of HA's lazy ha-form chunk
+        }
+      }
     }
 
     setConfig(config) {
-      this._config = config || {};
-      this._render();
+      this._config = { ...(config || {}) };
+      this._ensureForm();
+      this._syncForm();
     }
 
     set hass(hass) {
       this._hass = hass;
+      if (this._form) this._form.hass = hass;
+    }
+
+    _schemaForCard() {
+      const cardType = String(this._config.type || "");
+      const schema = [
+        { name: "title", selector: { text: {} } },
+        { name: "entry_id", selector: { text: {} } },
+      ];
+      if (cardType.includes("history")) {
+        schema.push({
+          name: "limit",
+          selector: { number: { min: 5, max: 30, mode: "box" } },
+        });
+      }
+      return schema;
+    }
+
+    _computeLabel(schema) {
+      const labels = {
+        title: "Card title (optional)",
+        entry_id: "Config Entry ID (optional, for multiple grinders)",
+        limit: "Number of recent grinds to display (5–30)",
+      };
+      return labels[schema.name] || schema.name;
+    }
+
+    _ensureForm() {
+      if (this._form || !this.shadowRoot) return;
+      this.shadowRoot.innerHTML = `
+        <style>
+          .wrap { padding: 4px 0; }
+          .hint { font-size: 12px; color: var(--secondary-text-color, #9aa4b2); margin-top: 8px; }
+        </style>
+        <div class="wrap">
+          <ha-form></ha-form>
+          <div class="hint">Mahlkönig E64 WS Lovelace Cards v${VERSION} — leave optional fields blank for automatic detection.</div>
+        </div>
+      `;
+      const form = this.shadowRoot.querySelector("ha-form");
+      if (!form) return;
+      this._form = form;
+      form.computeLabel = (s) => this._computeLabel(s);
+      form.addEventListener("value-changed", (ev) => {
+        const next = { ...this._config, ...(ev.detail?.value || {}) };
+        if (!next.title) delete next.title;
+        if (!next.entry_id) delete next.entry_id;
+        this._config = next;
+        this.dispatchEvent(
+          new CustomEvent("config-changed", {
+            detail: { config: next },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      });
+    }
+
+    _syncForm() {
+      if (!this._form) return;
+      this._form.hass = this._hass;
+      this._form.schema = this._schemaForCard();
+      this._form.data = {
+        title: this._config.title || "",
+        entry_id: this._config.entry_id || "",
+        ...(this._config.limit !== undefined ? { limit: this._config.limit } : {}),
+      };
+    }
+  }
+
+  if (!customElements.get("mahlkoenig-e64-ws-card-editor")) {
+    customElements.define("mahlkoenig-e64-ws-card-editor", MahlkoenigCardEditor);
+  }
+
+  // ── Shared Entity-Stamp-Driven Base Class ──────────────────────────────────
+  class MahlkoenigBaseCard extends HTMLElement {
+    constructor(minRefreshMs = 60000) {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._config = {};
+      this._hass = null;
+      this._lastEntityStamp = "";
+      this._trackedEntityIds = null;
+      this._trackedEntitiesRef = null;
+      this._lastFetch = 0;
+      this._minRefreshMs = minRefreshMs;
+    }
+
+    static getConfigElement() {
+      return document.createElement("mahlkoenig-e64-ws-card-editor");
+    }
+
+    setConfig(config) {
+      const prevEntry = this._config.entry_id;
+      const prevLimit = this._config.limit;
+      this._config = config || {};
+      if (this._hass && (this._config.entry_id !== prevEntry || this._config.limit !== prevLimit)) {
+        this._lastFetch = Date.now();
+        this._fetch();
+      } else {
+        this._render();
+      }
+    }
+
+    _getEntityStamp(hass) {
+      if (!hass || !hass.states) return "";
+      const entitiesMap = hass.entities;
+      if (entitiesMap && typeof entitiesMap === "object" && Object.keys(entitiesMap).length > 0) {
+        if (this._trackedEntitiesRef !== entitiesMap || !this._trackedEntityIds) {
+          this._trackedEntitiesRef = entitiesMap;
+          this._trackedEntityIds = Object.keys(entitiesMap).filter((id) => {
+            const meta = entitiesMap[id];
+            return (
+              meta &&
+              meta.platform === DOMAIN &&
+              (!meta.translation_key || TRACKED_TRANSLATION_KEYS.has(meta.translation_key))
+            );
+          });
+        }
+        return this._trackedEntityIds
+          .map((k) => `${k}:${hass.states[k]?.state}:${hass.states[k]?.last_updated}`)
+          .join("|");
+      }
+      return computeEntityStamp(hass);
+    }
+
+    set hass(hass) {
+      const first = !this._hass;
+      this._hass = hass;
+      const stamp = this._getEntityStamp(hass);
       const now = Date.now();
-      if (!this._overview || now - this._lastFetch > 8000) {
+      if (
+        first ||
+        (stamp && stamp !== this._lastEntityStamp) ||
+        now - this._lastFetch > this._minRefreshMs
+      ) {
+        this._lastEntityStamp = stamp;
         this._lastFetch = now;
         this._fetch();
+      } else {
+        this._onHassTick();
       }
-      this._render();
+    }
+
+    _onHassTick() {
+      // Optional lightweight re-render hook
+    }
+
+    async _fetch() {
+      // Implemented by subclasses
+    }
+  }
+
+  // ── 1. Overview Hero Card ──────────────────────────────────────────────────
+  class MahlkoenigOverviewCard extends MahlkoenigBaseCard {
+    constructor() {
+      super(60000);
+      this._overview = null;
+    }
+
+    static getStubConfig() {
+      return { title: "Mahlkönig E64 WS" };
     }
 
     async _fetch() {
@@ -205,20 +425,20 @@
         this._overview = await this._hass.callWS(msg);
         this._render();
       } catch (_err) {
-        // Fallback smoothly to HA state entities
+        this._render();
       }
     }
 
     _buildDialSvg(um) {
       const num = Number(um);
       const hasVal = um !== null && um !== undefined && um !== "" && !Number.isNaN(num);
-      const clamped = Math.max(50, Math.min(600, hasVal ? num : 150));
-      const ratio = (clamped - 50) / 550;
+      const clamped = Math.max(0, Math.min(350, hasVal ? num : 100));
+      const ratio = clamped / 350;
       const dashTotal = 220;
       const dashOffset = dashTotal * (1 - ratio);
       const label = hasVal ? (Number.isInteger(num) ? `${num}` : num.toFixed(1)) : "–";
       return `
-        <svg viewBox="0 0 120 120" width="108" height="108" aria-label="Burr setting micrometer dial">
+        <svg viewBox="0 0 120 120" width="110" height="110" aria-label="Burr setting micrometer dial">
           <circle cx="60" cy="60" r="46" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="9"
                   stroke-dasharray="220 300" stroke-linecap="round" transform="rotate(140 60 60)"/>
           <circle cx="60" cy="60" r="46" fill="none" stroke="#e09f3e" stroke-width="9"
@@ -240,19 +460,28 @@
 
       const um =
         g.grind_setting_um ??
-        findEntity(this._hass, "sensor", "_grind_setting")?.state;
+        findEntityByKey(this._hass, "grind_setting", "_grind_setting")?.state;
       const dose =
-        g.dose_g ?? findEntity(this._hass, "sensor", "_dose_weight")?.state;
+        g.dose_g ?? findEntityByKey(this._hass, "dose_weight", "_dose_weight")?.state;
       const discHealth =
-        h.disc_health ?? findEntity(this._hass, "sensor", "_disc_health")?.state;
+        h.disc_health ?? findEntityByKey(this._hass, "disc_health", "_burr_health")?.state;
       const motorTemp =
-        h.motor_temperature ?? findEntity(this._hass, "sensor", "_motor_temperature")?.state;
+        h.motor_temperature ??
+        findEntityByKey(this._hass, "motor_temperature", "_motor_temperature")?.state;
+      const liveScale = findEntityByKey(this._hass, "live_scale_weight", "_live_scale_weight")?.state;
+      const liveState = findEntityByKey(this._hass, "live_grinder_state", "_grinder_state_live_wss")?.state;
       const healthPct =
         discHealth !== null && discHealth !== undefined && !Number.isNaN(Number(discHealth))
           ? Math.max(0, Math.min(100, Number(discHealth)))
           : null;
       const healthColor =
-        healthPct === null ? "#4ea8de" : healthPct <= (h.burr_warning_threshold ?? 15) ? "#e63946" : healthPct <= 35 ? "#f4a261" : "#38b000";
+        healthPct === null
+          ? "#4ea8de"
+          : healthPct <= (h.burr_warning_threshold ?? 15)
+          ? "#e63946"
+          : healthPct <= 35
+          ? "#f4a261"
+          : "#38b000";
 
       const pathBadge = (label, enabled, connected) => {
         if (!enabled) return `<span class="pill">${esc(label)}: off</span>`;
@@ -282,7 +511,7 @@
           <div class="hdr">
             <div>
               <div class="title">⚙️ ${esc(title)}</div>
-              <div class="sub">${esc(o?.model || "E64 WS")} · Last grind ${esc(fmtTime(g.timestamp))}</div>
+              <div class="sub">${esc(o?.model || "E64 WS")}${liveState && liveState !== "unknown" ? ` · ${esc(liveState)}` : ""} · Last grind ${esc(fmtTime(g.timestamp))}</div>
             </div>
             <div class="pills">
               ${pathBadge("Cloud", paths.cloud_enabled, paths.cloud_connected)}
@@ -300,7 +529,7 @@
               <div class="tile">
                 <div class="k">Dose</div>
                 <div class="v">${esc(fmt(dose, 1, " g"))}</div>
-                <div class="hint">Target ${esc(fmt(g.dose_target_g, 1, " g"))}</div>
+                <div class="hint">${liveScale && liveScale !== "unknown" && paths.local_wss_connected ? `Scale ${esc(fmt(liveScale, 1, " g"))}` : `Target ${esc(fmt(g.dose_target_g, 1, " g"))}`}</div>
               </div>
               <div class="tile">
                 <div class="k">Grind Time</div>
@@ -343,30 +572,17 @@
   }
 
   // ── 2. Interactive Local Grind-by-Sync + MARO Auto-Sync Card ───────────────
-  class MahlkoenigGbsCard extends HTMLElement {
+  class MahlkoenigGbsCard extends MahlkoenigBaseCard {
     constructor() {
-      super();
-      this.attachShadow({ mode: "open" });
-      this._config = {};
+      super(15000);
       this._overview = null;
-      this._lastFetch = 0;
       this._statusMsg = "";
       this._timeVal = "28.0";
       this._weightVal = "38.0";
     }
 
-    setConfig(config) {
-      this._config = config || {};
-      this._render();
-    }
-
-    set hass(hass) {
-      this._hass = hass;
-      const now = Date.now();
-      if (!this._overview || now - this._lastFetch > 3000) {
-        this._lastFetch = now;
-        this._fetch();
-      }
+    static getStubConfig() {
+      return { title: "Grind-by-Sync (Local M2M)" };
     }
 
     async _fetch() {
@@ -404,13 +620,25 @@
 
     async _callService(service) {
       if (!this._hass) return;
-      const data = {};
-      if (this._config.entry_id) data.entry_id = this._config.entry_id;
-      await this._hass.callService(DOMAIN, service, data);
-      await this._fetch();
+      try {
+        const data = {};
+        if (this._config.entry_id) data.entry_id = this._config.entry_id;
+        await this._hass.callService(DOMAIN, service, data);
+        await this._fetch();
+      } catch (err) {
+        this._statusMsg = `Error: ${err.message || err}`;
+        this._render();
+      }
     }
 
     _render() {
+      const activeId = this.shadowRoot?.activeElement?.id || "";
+      if (activeId === "mk-time" || activeId === "mk-weight") {
+        // Avoid clobbering user input focus while typing; defer render until blur
+        this._deferredRender = true;
+        return;
+      }
+      this._deferredRender = false;
       const o = this._overview;
       const paths = o?.paths || {};
       const gbs = o?.gbs || {};
@@ -584,8 +812,17 @@
 
       const timeEl = this.shadowRoot.getElementById("mk-time");
       const weightEl = this.shadowRoot.getElementById("mk-weight");
-      if (timeEl) timeEl.addEventListener("input", (e) => { this._timeVal = e.target.value; });
-      if (weightEl) weightEl.addEventListener("input", (e) => { this._weightVal = e.target.value; });
+      const onBlur = () => {
+        if (this._deferredRender) this._render();
+      };
+      if (timeEl) {
+        timeEl.addEventListener("input", (e) => { this._timeVal = e.target.value; });
+        timeEl.addEventListener("blur", onBlur);
+      }
+      if (weightEl) {
+        weightEl.addEventListener("input", (e) => { this._weightVal = e.target.value; });
+        weightEl.addEventListener("blur", onBlur);
+      }
       this.shadowRoot.getElementById("send-btn")?.addEventListener("click", () => {
         this._sendShot(this._timeVal, this._weightVal);
       });
@@ -606,27 +843,14 @@
   }
 
   // ── 3. Grind History & Micrometer Trend Card ───────────────────────────────
-  class MahlkoenigHistoryCard extends HTMLElement {
+  class MahlkoenigHistoryCard extends MahlkoenigBaseCard {
     constructor() {
-      super();
-      this.attachShadow({ mode: "open" });
-      this._config = {};
+      super(60000);
       this._items = [];
-      this._lastFetch = 0;
     }
 
-    setConfig(config) {
-      this._config = config || {};
-      this._render();
-    }
-
-    set hass(hass) {
-      this._hass = hass;
-      const now = Date.now();
-      if (now - this._lastFetch > 15000) {
-        this._lastFetch = now;
-        this._fetch();
-      }
+    static getStubConfig() {
+      return { title: "Grind & Dial-In History", limit: 12 };
     }
 
     async _fetch() {
@@ -634,7 +858,7 @@
       try {
         const msg = {
           type: `${DOMAIN}/get_grind_history`,
-          limit: this._config.limit || 15,
+          limit: this._config.limit || 12,
         };
         if (this._config.entry_id) msg.entry_id = this._config.entry_id;
         const res = await this._hass.callWS(msg);
@@ -652,21 +876,44 @@
         .map((x) => x.grind_setting_um)
         .filter((v) => typeof v === "number");
       if (pts.length < 2) return "";
-      const min = Math.min(...pts) - 5;
-      const max = Math.max(...pts) + 5;
-      const span = Math.max(1, max - min);
-      const w = 360;
-      const h = 68;
-      const coords = pts
-        .map((v, i) => {
-          const x = (i / (pts.length - 1)) * (w - 16) + 8;
-          const y = h - 10 - ((v - min) / span) * (h - 20);
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(" ");
+      const rawMin = Math.min(...pts);
+      const rawMax = Math.max(...pts);
+      const min = Math.floor((rawMin - 4) / 2) * 2;
+      const max = Math.ceil((rawMax + 4) / 2) * 2;
+      const mid = Math.round((min + max) / 2);
+      const span = Math.max(2, max - min);
+      const w = 560;
+      const h = 96;
+      const left = 44;
+      const right = 12;
+      const top = 12;
+      const bottom = 12;
+      const plotW = w - left - right;
+      const plotH = h - top - bottom;
+      const xy = pts.map((v, i) => ({
+        x: left + (i / (pts.length - 1)) * plotW,
+        y: top + plotH - ((v - min) / span) * plotH,
+        v,
+      }));
+      const coords = xy.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+      const areaCoords = `${left},${(top + plotH).toFixed(1)} ${coords} ${(left + plotW).toFixed(1)},${(top + plotH).toFixed(1)}`;
       return `
-        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="margin-bottom:10px;display:block">
-          <polyline fill="none" stroke="#e09f3e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords}" />
+        <svg viewBox="0 0 ${w} ${h}" width="100%" style="margin-bottom:10px;display:block;height:auto">
+          <defs>
+            <linearGradient id="mkGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#e09f3e" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#e09f3e" stop-opacity="0.01"/>
+            </linearGradient>
+          </defs>
+          <line x1="${left}" y1="${top}" x2="${w - right}" y2="${top}" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>
+          <line x1="${left}" y1="${(top + plotH / 2).toFixed(1)}" x2="${w - right}" y2="${(top + plotH / 2).toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/>
+          <line x1="${left}" y1="${top + plotH}" x2="${w - right}" y2="${top + plotH}" stroke="rgba(255,255,255,0.08)"/>
+          <text x="${left - 6}" y="${top + 4}" text-anchor="end" fill="#9aa4b2" font-size="10">${max}µm</text>
+          <text x="${left - 6}" y="${(top + plotH / 2 + 3).toFixed(1)}" text-anchor="end" fill="#9aa4b2" font-size="10">${mid}µm</text>
+          <text x="${left - 6}" y="${top + plotH + 3}" text-anchor="end" fill="#9aa4b2" font-size="10">${min}µm</text>
+          <polygon fill="url(#mkGrad)" points="${areaCoords}" />
+          <polyline fill="none" stroke="#e09f3e" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" points="${coords}" />
+          ${xy.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="#e09f3e" stroke="#16181d" stroke-width="1.2"/>`).join("")}
         </svg>
       `;
     }
@@ -733,27 +980,14 @@
   }
 
   // ── 4. Cloud Recipes & Grinder Slots Card ──────────────────────────────────
-  class MahlkoenigRecipesCard extends HTMLElement {
+  class MahlkoenigRecipesCard extends MahlkoenigBaseCard {
     constructor() {
-      super();
-      this.attachShadow({ mode: "open" });
-      this._config = {};
+      super(120000);
       this._data = { recipes: [], slots: [] };
-      this._lastFetch = 0;
     }
 
-    setConfig(config) {
-      this._config = config || {};
-      this._render();
-    }
-
-    set hass(hass) {
-      this._hass = hass;
-      const now = Date.now();
-      if (now - this._lastFetch > 30000) {
-        this._lastFetch = now;
-        this._fetch();
-      }
+    static getStubConfig() {
+      return { title: "Mahlkönig Sync Recipes" };
     }
 
     async _fetch() {

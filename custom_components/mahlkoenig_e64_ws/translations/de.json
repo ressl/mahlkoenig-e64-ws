@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Mahlkönig E64 WS — Verbindungswege wählen",
-        "description": "Aktiviere beliebig viele der drei offiziellen Stock-Firmware-Wege: Mahlkönig Sync Cloud (Telemetrie, Mahlscheiben-Zustand, Cloud-Rezepte), lokales Grind-by-Sync („Xenia“-M2M-Server für automatische Mahlgrad-Nachregelung & MARO Model 1 Auto-Sync) und lokales On-Grinder WSS (Live-Mahlgrad in µm im WLAN).",
+        "description": "Aktiviere beliebig viele der drei offiziellen Stock-Firmware-Wege: Mahlkönig Sync Cloud (Telemetrie, Mahlscheiben-Zustand, Cloud-Rezepte), lokales Grind-by-Sync („Xenia“-M2M-Server für automatische Mahlgrad-Nachregelung & MARO Model 1 Auto-Sync) und lokales On-Grinder WSS (Live-Mahlgrad in µm im WLAN mit TLS-Zertifikat-Pinning).",
         "data": {
           "device_name": "Name der Mühle",
           "enable_cloud": "Mahlkönig Sync Cloud API aktivieren (sync.mahlkoenig.com)",
@@ -42,13 +42,52 @@
       },
       "local_wss": {
         "title": "Lokale On-Grinder HTTPS / WSS Live-Telemetrie",
-        "description": "Verbinde dich direkt lokal im WLAN mit deiner E64 WS für den Live-Mahlscheibenabstand in µm. Voraussetzung ist ein auf der Mühle gesetztes Owner-Passwort (mind. 8 Zeichen, Groß-/Kleinbuchstaben + Ziffer).{error_detail}",
+        "description": "Verbinde dich direkt lokal im WLAN mit deiner E64 WS für den Live-Mahlscheibenabstand in µm mit TLS-Zertifikat-Pinning (TOFU). Voraussetzung ist ein auf der Mühle gesetztes Owner-Passwort. Beim Aktualisieren einer bestehenden Verbindung kannst du das Passwort leer lassen, um das gespeicherte Passwort beizubehalten.{error_detail}",
         "data": {
           "local_host": "IP-Adresse / Hostname der Mühle",
           "local_wss_port": "WSS-Port (Standard 9997)",
           "local_role": "Benutzerrolle (Standard Owner)",
-          "local_password": "Owner-Passwort",
-          "local_verify_ssl": "TLS-Zertifikat prüfen (für Standard-Zertifikat der Mühle aus lassen)"
+          "local_password": "Owner-Passwort"
+        }
+      },
+      "trust_certificate": {
+        "title": "TLS-Zertifikat der Mahlkönig E64 WS bestätigen",
+        "description": "Bevor dein Owner-Passwort übertragen wird, bestätige jedes Live-TLS-Zertifikat von **{host}**, damit Home Assistant es pinnen und vertrauen kann:\n\n{cert_details}{error_detail}"
+      },
+      "certificate_changed": {
+        "title": "TLS-Zertifikat der Mahlkönig E64 WS hat sich geändert",
+        "description": "**Sicherheitshinweis:** Die Mühle unter **{host}** liefert ein neues oder geändertes TLS-Zertifikat. Es wurden noch keine Zugangsdaten übertragen. Nach einem Firmware-Update ist das normal, es könnte aber auch ein anderes Gerät unter dieser Adresse antworten.\n\n- **Bisher gepinnte SHA-256-Fingerprints:** `{old_fingerprint}`\n\n{cert_details}\n\nKlicke nur auf **Absenden**, wenn du allen aufgeführten Zertifikaten vertraust.{error_detail}"
+      },
+      "reconfigure": {
+        "title": "Mahlkönig E64 WS neu konfigurieren",
+        "description": "Aktiviere, aktualisiere oder deaktiviere jeden der drei Verbindungswege (Sync Cloud, Lokales Grind-by-Sync oder Lokales On-Grinder WSS), ohne deine Verlaufshistorie zu verlieren.",
+        "menu_options": {
+          "cloud": "Mahlkönig Sync Cloud einrichten / aktualisieren",
+          "gbs": "Lokales Grind-by-Sync („Xenia“-M2M) einrichten / aktualisieren",
+          "local_wss": "Lokales On-Grinder WSS einrichten / aktualisieren (Host, Passwort & TLS-Pin)",
+          "disable_cloud": "Mahlkönig Sync Cloud deaktivieren",
+          "disable_gbs": "Lokalen Grind-by-Sync Server deaktivieren",
+          "disable_local_wss": "Lokales On-Grinder WSS deaktivieren"
+        }
+      },
+      "disable_cloud": {
+        "title": "Mahlkönig Sync Cloud deaktivieren",
+        "description": "Bestätige das Entfernen der Sync-Cloud-Zugangsdaten. Deine aktiven lokalen Verbindungswege (Grind-by-Sync und/oder Lokales WSS) laufen weiter."
+      },
+      "disable_gbs": {
+        "title": "Lokalen Grind-by-Sync Server deaktivieren",
+        "description": "Bestätige das Deaktivieren des lokalen Grind-by-Sync („Xenia“-M2M) HTTP-Servers. Deine anderen aktiven Verbindungswege bleiben erhalten."
+      },
+      "disable_local_wss": {
+        "title": "Lokales On-Grinder WSS deaktivieren",
+        "description": "Bestätige das Entfernen von Host, Passwort und gepinntem TLS-Zertifikat für das lokale WSS. Deine anderen aktiven Verbindungswege bleiben erhalten."
+      },
+      "reauth_menu": {
+        "title": "Mahlkönig E64 WS erneut anmelden",
+        "description": "Wähle aus, welche Verbindung neue Zugangsdaten oder eine TLS-Zertifikatsbestätigung benötigt.",
+        "menu_options": {
+          "reauth_confirm": "Mahlkönig Sync Cloud Passwort aktualisieren",
+          "local_wss": "Lokales On-Grinder WSS Passwort / TLS-Zertifikat aktualisieren"
         }
       },
       "reauth_confirm": {
@@ -64,19 +103,23 @@
       "invalid_auth": "Ungültige Mahlkönig-Sync E-Mail oder falsches Passwort.",
       "cannot_connect": "sync.mahlkoenig.com ist nicht erreichbar. Bitte Internetverbindung prüfen.",
       "invalid_store_id": "Die Store ID muss eine positive ganze Zahl sein.",
+      "invalid_host": "Ungültige IP-Adresse oder ungültiger Hostname.",
+      "invalid_certificate": "Die E64 WS hat ein ungültiges oder abgelaufenes TLS-Zertifikat geliefert. Details siehe oben.",
       "invalid_local_auth": "Lokale Anmeldung an der Mühle fehlgeschlagen. Bitte Owner-Passwort auf der E64 WS prüfen.",
       "cannot_connect_local": "Keine lokale HTTPS/WSS-Verbindung zur E64 WS möglich. Bitte IP-Adresse und WLAN prüfen."
     },
     "abort": {
       "already_configured": "Diese Mahlkönig E64 WS ist bereits eingerichtet.",
-      "reauth_successful": "Erneute Anmeldung bei Mahlkönig Sync erfolgreich."
+      "reauth_successful": "Erneute Anmeldung bei Mahlkönig E64 WS erfolgreich.",
+      "reconfigure_successful": "Mahlkönig E64 WS Konfiguration erfolgreich aktualisiert.",
+      "unknown": "Ein unerwarteter Fehler hat den Konfigurationsvorgang abgebrochen."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Mahlkönig E64 WS Optionen",
-        "description": "Abfrageintervalle, Mahlscheiben-Warnschwelle, lokalen Grind-by-Sync-Server und MARO Model 1 Auto-Sync anpassen.",
+        "description": "Abfrageintervalle, Mahlscheiben-Warnschwelle, lokalen Grind-by-Sync-Server und MARO Model 1 Auto-Sync anpassen. Nutze Neu konfigurieren an der Integration für Cloud- oder WSS-Zugangsdaten.",
         "data": {
           "scan_interval": "Schnelles Abfrageintervall (Sekunden)",
           "stats_scan_interval": "Statistik- & Fehler-Abfrageintervall (Sekunden)",
@@ -127,13 +170,36 @@
       "active_errors": { "name": "Aktive Fehler" },
       "last_error": { "name": "Letzter Fehler" },
       "unread_notifications": { "name": "Ungelesene Meldungen" },
-      "gbs_phase": { "name": "Grind-by-Sync Phase" },
+      "gbs_phase": {
+        "name": "Grind-by-Sync Phase",
+        "state": {
+          "idle": "Bereit",
+          "running": "Bezug läuft",
+          "finishing": "Regelt Mahlscheiben",
+          "disabled": "Deaktiviert"
+        }
+      },
       "gbs_target_weight": { "name": "GbS Ziel-Ertrag" },
       "gbs_filter": { "name": "GbS Sieb" },
       "gbs_last_reported_time": { "name": "GbS letzte Bezugszeit" },
       "gbs_last_reported_weight": { "name": "GbS letzter Ertrag" },
       "gbs_grinder_ip": { "name": "GbS Mühlen-IP" },
       "gbs_last_poll": { "name": "GbS letzte Abfrage" }
+    },
+    "event": {
+      "grind_event": {
+        "name": "Mahl-Event",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "grind_completed": "Mahlung abgeschlossen (Cloud)",
+              "gbs_grind": "GbS-Mahlung empfangen",
+              "gbs_brew_started": "GbS-Bezug gestartet",
+              "gbs_shot_reported": "GbS-Shot gemeldet"
+            }
+          }
+        }
+      }
     },
     "binary_sensor": {
       "cloud_connected": { "name": "Sync Cloud verbunden" },
@@ -168,6 +234,66 @@
     },
     "update": {
       "firmware": { "name": "Firmware" }
+    }
+  },
+  "exceptions": {
+    "invalid_local_auth": {
+      "message": "Die Mahlkönig E64 WS unter {host} hat das lokale Owner-Passwort abgelehnt. Bitte über Einstellungen → Geräte & Dienste → Mahlkönig E64 WS erneut anmelden."
+    },
+    "local_wss_certificate_mismatch": {
+      "message": "Das TLS-Zertifikat der Mahlkönig E64 WS unter {host} stimmt nicht mit dem gepinnten Zertifikat überein. Bitte über Reparaturen oder Neu konfigurieren prüfen und bestätigen."
+    }
+  },
+  "issues": {
+    "local_wss_certificate_expiring": {
+      "title": "Lokales TLS-Zertifikat der Mahlkönig E64 WS läuft bald ab",
+      "description": "Das gepinnte lokale TLS-Zertifikat für **{name}** läuft am **{date}** ab. Öffne nach dem Aktualisieren der Mühle **Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Neu konfigurieren**, um das neue Zertifikat zu pinnen."
+    },
+    "local_wss_certificate_expired": {
+      "title": "Lokales TLS-Zertifikat der Mahlkönig E64 WS abgelaufen",
+      "description": "Das gepinnte lokale TLS-Zertifikat für **{name}** ist am **{date}** abgelaufen. Aktualisiere zuerst Firmware bzw. Zertifikat an der Mühle und öffne anschließend **Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Neu konfigurieren → Lokales On-Grinder WSS**, um das neue Zertifikat zu pinnen."
+    },
+    "local_wss_certificate_mismatch": {
+      "title": "TLS-Zertifikat der Mahlkönig E64 WS stimmt nicht überein ({name} unter {host})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Geändertes TLS-Zertifikat der Mahlkönig E64 WS prüfen",
+            "description": "**Sicherheitshinweis:** **{name}** unter `{host}` hat ein neues oder geändertes TLS-Zertifikat geliefert. Es wurden weder Owner-Passwort noch Token übertragen.\n\nNach einem Firmware-Update ist das normal, es könnte aber auch ein anderes Gerät unter dieser IP antworten.\n\n- **Bisher gepinnte SHA-256-Fingerprints:** `{old_fingerprint}`\n\n{cert_details}\n\nKlicke nur auf **Absenden**, wenn du allen aufgeführten Zertifikaten vertraust und sie pinnen möchtest.\n\n{error_detail}"
+          }
+        },
+        "error": {
+          "cannot_connect_local": "Die Mahlkönig E64 WS ist über LAN HTTPS/WSS nicht erreichbar. Schalte die Mühle ein und klicke erneut auf Absenden.",
+          "invalid_certificate": "Die Mahlkönig E64 WS hat ein ungültiges oder abgelaufenes TLS-Zertifikat geliefert. Details siehe oben.",
+          "invalid_local_auth": "Die Mahlkönig E64 WS hat das gespeicherte Owner-Passwort abgelehnt. Aktualisiere es über Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Neu konfigurieren."
+        },
+        "abort": {
+          "entry_not_found": "Der zugehörige Mahlkönig-E64-WS-Konfigurationseintrag existiert nicht mehr oder hat Lokales WSS deaktiviert."
+        }
+      }
+    },
+    "local_wss_tls_unpinned": {
+      "title": "Lokales TLS-Zertifikat der Mahlkönig E64 WS noch nicht gepinnt ({name})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "TLS-Zertifikat der Mahlkönig E64 WS prüfen & pinnen",
+            "description": "**Sicherheitshinweis:** **{name}** unter `{host}` wurde von einer älteren Version aktualisiert und hat noch kein gepinntes TLS-Zertifikat. Home Assistant überträgt dein Owner-Passwort erst, nachdem du jedes Live-Zertifikat geprüft und gepinnt hast.\n\nPrüfe, ob `{host}` wirklich deine Mahlkönig E64 WS ist, bevor du auf **Absenden** klickst:\n\n{cert_details}\n\n{error_detail}"
+          }
+        },
+        "error": {
+          "cannot_connect_local": "Die Mahlkönig E64 WS ist über LAN HTTPS/WSS nicht erreichbar. Schalte die Mühle ein und klicke erneut auf Absenden.",
+          "invalid_certificate": "Die Mahlkönig E64 WS hat ein ungültiges oder abgelaufenes TLS-Zertifikat geliefert. Details siehe oben.",
+          "invalid_local_auth": "Die Mahlkönig E64 WS hat das gespeicherte Owner-Passwort abgelehnt. Aktualisiere es über Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Neu konfigurieren."
+        },
+        "abort": {
+          "entry_not_found": "Der zugehörige Mahlkönig-E64-WS-Konfigurationseintrag existiert nicht mehr oder hat Lokales WSS deaktiviert."
+        }
+      }
+    },
+    "gbs_port_bind_failed": {
+      "title": "Lokaler Grind-by-Sync Server konnte Port {port} nicht binden",
+      "description": "Der integrierte Grind-by-Sync („Xenia“-M2M) HTTP-Server für **{name}** konnte Port **{port}** nicht öffnen (`{error}`). Gib Port {port} frei oder wähle unter **Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Konfigurieren** einen freien Port und leite `/api/v2/*` per Reverse Proxy weiter."
     }
   }
 }

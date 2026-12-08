@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -24,6 +30,7 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CONF_GBS_FINISHING_HOLD,
     CONF_GBS_PORT,
     CONF_GBS_SHOT_WINDOW,
+    CONF_LOCAL_CERTIFICATE,
     CONF_LOCAL_HOST,
     CONF_LOCAL_PASSWORD,
     CONF_LOCAL_ROLE,
@@ -39,6 +46,31 @@ from custom_components.mahlkoenig_e64_ws.sync_api import (
     MahlkoenigAuthError,
     SyncDiscoveryResult,
 )
+from custom_components.mahlkoenig_e64_ws.tls import (
+    FetchedCertificate,
+    parse_certificate_info,
+)
+
+
+def _gen_test_cert(cn: str = "e64ws-local") -> str:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = dt_util.utcnow()
+    subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subj)
+        .issuer_name(subj)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=365))
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+def _fetched(pem: str, port: int = 443) -> list[FetchedCertificate]:
+    return [FetchedCertificate(port=port, pem=pem, info=parse_certificate_info(pem))]
 
 
 @pytest.mark.asyncio
@@ -79,10 +111,15 @@ async def test_config_flow_all_three_paths(
         machine_info={"data": {"serial": "E64WS-2026-0042"}},
     )
 
+    test_pem = _gen_test_cert()
     with (
         patch(
             "custom_components.mahlkoenig_e64_ws.config_flow.MahlkoenigSyncApiClient.async_discover_account",
             new=AsyncMock(return_value=discovery),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.config_flow.async_fetch_grinder_certificates",
+            new=AsyncMock(return_value=_fetched(test_pem)),
         ),
         patch(
             "custom_components.mahlkoenig_e64_ws.config_flow.E64WsLocalWssClient.async_fetch_snapshot",
@@ -136,9 +173,16 @@ async def test_config_flow_all_three_paths(
                 CONF_LOCAL_WSS_PORT: 9997,
                 CONF_LOCAL_ROLE: "Owner",
                 CONF_LOCAL_PASSWORD: "owner-secret",
-                CONF_LOCAL_VERIFY_SSL: False,
             },
         )
+        assert res["type"] is FlowResultType.FORM
+        assert res["step_id"] == "trust_certificate"
+        assert (
+            parse_certificate_info(test_pem).fingerprint
+            in res["description_placeholders"]["cert_details"]
+        )
+
+        res = await hass.config_entries.flow.async_configure(res["flow_id"], {})
 
     assert res["type"] is FlowResultType.CREATE_ENTRY
     assert res["data"][CONF_STORE_ID] == 3868
@@ -146,6 +190,8 @@ async def test_config_flow_all_three_paths(
     assert res["data"][CONF_DEVICE_ID] == "dev-e64-001"
     assert res["data"][CONF_GBS_PORT] == 8088
     assert res["data"][CONF_LOCAL_HOST] == "192.168.1.50"
+    assert res["data"][CONF_LOCAL_CERTIFICATE] == test_pem
+    assert res["data"][CONF_LOCAL_VERIFY_SSL] is True
 
 
 @pytest.mark.asyncio
@@ -173,10 +219,17 @@ async def test_config_flow_auth_errors_and_reauth(hass: HomeAssistant) -> None:
         )
         assert res["errors"] == {"base": "invalid_auth"}
 
-    # Local WSS invalid auth
-    with patch(
-        "custom_components.mahlkoenig_e64_ws.config_flow.E64WsLocalWssClient.async_fetch_snapshot",
-        new=AsyncMock(side_effect=LocalWssAuthError("wrong password")),
+    # Local WSS invalid auth (only tested AFTER user confirms TOFU certificate!)
+    test_pem = _gen_test_cert()
+    with (
+        patch(
+            "custom_components.mahlkoenig_e64_ws.config_flow.async_fetch_grinder_certificates",
+            new=AsyncMock(return_value=_fetched(test_pem)),
+        ),
+        patch(
+            "custom_components.mahlkoenig_e64_ws.config_flow.E64WsLocalWssClient.async_fetch_snapshot",
+            new=AsyncMock(side_effect=LocalWssAuthError("wrong password")),
+        ),
     ):
         res = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -197,9 +250,11 @@ async def test_config_flow_auth_errors_and_reauth(hass: HomeAssistant) -> None:
                 CONF_LOCAL_WSS_PORT: 9997,
                 CONF_LOCAL_ROLE: "Owner",
                 CONF_LOCAL_PASSWORD: "bad",
-                CONF_LOCAL_VERIFY_SSL: False,
             },
         )
+        assert res["step_id"] == "trust_certificate"
+        res = await hass.config_entries.flow.async_configure(res["flow_id"], {})
+        assert res["step_id"] == "local_wss"
         assert res["errors"] == {"base": "invalid_local_auth"}
 
     # Reauth flow updates stored Sync Cloud password

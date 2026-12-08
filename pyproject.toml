@@ -1,6 +1,6 @@
 [project]
 name = "mahlkoenig-e64-ws-ha"
-version = "1.0.4"
+version = "1.1.0"
 description = "Home Assistant custom integration & Lovelace dashboard for Mahlkönig E64 WS espresso grinders (Sync Cloud, Local Grind-by-Sync M2M & Local WSS)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -9,7 +9,7 @@ requires-python = ">=3.12,<3.14"
 [dependency-groups]
 dev = [
   "aioresponses>=0.7.8",
-  "homeassistant>=2025.1.0",
+  "homeassistant>=2025.8.0",
   "pytest>=8.3.0",
   "pytest-asyncio>=0.24.0",
   "pytest-cov>=6.0.0",

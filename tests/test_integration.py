@@ -408,7 +408,7 @@ async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
     coord._maro_fast_poll_interval_s = 0.05
 
     coord.arm_gbs_shot()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert poll_calls == 1
     assert force_refresh_calls == 0
@@ -433,7 +433,7 @@ async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
     coord._maro_fast_poll_max_attempts = 3
     coord._maro_fast_poll_interval_s = 0.0
     coord.arm_gbs_shot()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert no_shot_calls == 3
     assert coord._maro_fast_poll_task is None
 

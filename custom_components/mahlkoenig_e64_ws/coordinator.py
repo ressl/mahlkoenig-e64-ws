@@ -9,15 +9,17 @@ Coordinates all three stock-firmware communication paths:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
 import time
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .analytics import (
@@ -41,6 +43,7 @@ from .const import (
     CONF_GBS_MACHINE_SERIAL,
     CONF_GBS_PORT,
     CONF_GBS_SHOT_WINDOW,
+    CONF_LOCAL_CERTIFICATE,
     CONF_MARO_AUTO_SYNC,
     CONF_SCAN_INTERVAL,
     CONF_STATS_SCAN_INTERVAL,
@@ -58,21 +61,30 @@ from .const import (
     EVENT_GBS_GRIND,
     EVENT_GBS_SHOT_REPORTED,
     EVENT_MARO_NEW_SHOT,
+    EVENT_MARO_STATUS_CHANGED,
     EVENT_NEW_GRIND,
     GBS_MARO_FAST_POLL_INITIAL_DELAY_S,
     GBS_MARO_FAST_POLL_INTERVAL_S,
     GBS_MARO_FAST_POLL_MAX_ATTEMPTS,
+    LOCAL_WSS_TOLERATED_FAILURES,
     RECENT_GRINDS_LIMIT,
     SLOW_TIER_INTERVAL,
 )
 from .gbs_server import GbsGrindResult, GbsShotRecord, GbsStateMachine, LocalGbsHttpServer
-from .local_wss import E64WsLocalWssClient, LocalWssError, LocalWssSnapshot
+from .local_wss import (
+    E64WsLocalWssClient,
+    LocalWssAuthError,
+    LocalWssCertificateError,
+    LocalWssError,
+    LocalWssSnapshot,
+)
 from .sync_api import (
     MahlkoenigApiError,
     MahlkoenigAuthError,
     MahlkoenigForbiddenError,
     MahlkoenigSyncApiClient,
 )
+from .tls import E64CertificateError, bundle_expiry_summary, is_certificate_expired
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -151,6 +163,12 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         )
         self.sync_api = sync_api
         self.local_wss = local_wss
+        self._grind_event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
+        self._pending_grind_events: list[tuple[str, dict[str, Any]]] = []
+        self._local_wss_consecutive_failures: int = 0
+        self._local_wss_tls_verified_once: bool = False
+        self._local_wss_cert_reauth_started: bool = False
+        self._local_wss_auth_reauth_started: bool = False
 
         self.cloud_enabled = bool(config_entry.data.get(CONF_ENABLE_CLOUD, False)) and sync_api is not None
         self.gbs_enabled = bool(
@@ -226,10 +244,88 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         )
         self._last_poll_notify_mono: float = 0.0
         self._unsub_maro_listener: CALLBACK_TYPE | None = None
+        self._unsub_maro_status_listener: CALLBACK_TYPE | None = None
         self._maro_fast_poll_task: asyncio.Task[None] | None = None
         self._maro_fast_poll_initial_delay_s: float = GBS_MARO_FAST_POLL_INITIAL_DELAY_S
         self._maro_fast_poll_interval_s: float = GBS_MARO_FAST_POLL_INTERVAL_S
         self._maro_fast_poll_max_attempts: int = GBS_MARO_FAST_POLL_MAX_ATTEMPTS
+
+    def add_grind_event_listener(
+        self, listener: Callable[[str, dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Subscribe to native EventEntity grind & GbS notifications."""
+        self._grind_event_listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._grind_event_listeners:
+                self._grind_event_listeners.remove(listener)
+
+        return _remove
+
+    def _emit_grind_event(self, event_type: str, event_data: dict[str, Any]) -> None:
+        clean = {
+            k: v
+            for k, v in event_data.items()
+            if k not in ("entry_id", "grinder_ip") and v is not None
+        }
+        for listener in list(self._grind_event_listeners):
+            listener(event_type, clean)
+
+    def _queue_grind_event(self, event_type: str, event_data: dict[str, Any]) -> None:
+        """Queue an EventEntity notification to flush right after coordinator listeners update."""
+        self._pending_grind_events.append((event_type, dict(event_data)))
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Notify all entity listeners first, then flush queued EventEntity events."""
+        super().async_update_listeners()
+        if self._pending_grind_events:
+            queued = list(self._pending_grind_events)
+            self._pending_grind_events.clear()
+            for event_type, payload in queued:
+                self._emit_grind_event(event_type, payload)
+
+    @callback
+    def update_option(self, key: str, value: Any) -> None:
+        """Persist a runtime option change to entry.options (single source of truth)."""
+        if self.config_entry.options.get(key) != value:
+            self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                options={**self.config_entry.options, key: value},
+            )
+
+    def _cert_mismatch_issue_id(self) -> str:
+        return f"local_wss_certificate_mismatch_{self.config_entry.entry_id}"
+
+    def _cert_expiring_issue_id(self) -> str:
+        return f"local_wss_certificate_expiring_{self.config_entry.entry_id}"
+
+    def _gbs_bind_issue_id(self) -> str:
+        return f"gbs_port_bind_failed_{self.config_entry.entry_id}"
+
+    def _abort_open_local_wss_reauth_flows(self) -> None:
+        """Abort stale Local WSS / TLS reauth flows for this entry once Local WSS recovers."""
+        for flow in self.hass.config_entries.flow.async_progress_by_handler(DOMAIN):
+            ctx = flow.get("context") or {}
+            if (
+                ctx.get("source") == SOURCE_REAUTH
+                and ctx.get("entry_id") == self.config_entry.entry_id
+                and (ctx.get("mk_tls_reauth") is True or ctx.get("mk_local_wss_reauth") is True)
+            ):
+                self.hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    @callback
+    def async_handle_midnight_rollover(self) -> None:
+        """Recompute daily grind counters at local midnight so today's counters reset to 0."""
+        if not self.data or not self.cloud_enabled:
+            return
+        grinds_for_today = self.data.recent_grinds or [
+            sh["grind"] for sh in self.data.shot_history if isinstance(sh.get("grind"), dict)
+        ]
+        count, grams = compute_today_grind_stats(grinds_for_today)
+        self.data.grinds_today = count
+        self.data.coffee_ground_today_g = grams
+        self.async_update_listeners()
 
     @property
     def selected_cloud_recipe_id(self) -> int | None:
@@ -248,11 +344,30 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self.async_update_listeners()
 
     async def async_start_background(self) -> None:
-        """Start the local GbS HTTP server (if enabled) and MARO Model 1 event listener."""
+        """Start the local GbS HTTP server (if enabled) and MARO Model 1 event listeners."""
         if self.gbs_enabled:
-            await self.gbs_server.async_start()
+            started = await self.gbs_server.async_start()
+            if started:
+                ir.async_delete_issue(self.hass, DOMAIN, self._gbs_bind_issue_id())
+            else:
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    self._gbs_bind_issue_id(),
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="gbs_port_bind_failed",
+                    translation_placeholders={
+                        "name": self.config_entry.title,
+                        "port": str(self.gbs_port),
+                        "error": str(self.gbs_server.last_error or "port unavailable")[:200],
+                    },
+                )
             self._unsub_maro_listener = self.hass.bus.async_listen(
                 EVENT_MARO_NEW_SHOT, self._handle_maro_new_shot
+            )
+            self._unsub_maro_status_listener = self.hass.bus.async_listen(
+                EVENT_MARO_STATUS_CHANGED, self._handle_maro_status_changed
             )
             self._sync_gbs_into_data()
 
@@ -262,6 +377,9 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if self._unsub_maro_listener is not None:
             self._unsub_maro_listener()
             self._unsub_maro_listener = None
+        if self._unsub_maro_status_listener is not None:
+            self._unsub_maro_status_listener()
+            self._unsub_maro_status_listener = None
         await self.gbs_server.async_stop()
 
     async def async_force_refresh(self, *, include_slow: bool = True) -> None:
@@ -287,53 +405,62 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     @callback
     def _handle_gbs_grind(self, result: GbsGrindResult) -> None:
         """Handle incoming POST /api/v2/brewratio from E64 WS."""
+        payload = {
+            "entry_id": self.config_entry.entry_id,
+            "target_weight_g": result.target_weight_g,
+            "filter_id": result.filter_id,
+            "grinder_ip": self.gbs_machine.grinder_ip,
+        }
+        self._queue_grind_event("gbs_grind", payload)
         self._sync_gbs_into_data()
-        self.hass.bus.async_fire(
-            EVENT_GBS_GRIND,
-            {
-                "entry_id": self.config_entry.entry_id,
-                "target_weight_g": result.target_weight_g,
-                "filter_id": result.filter_id,
-                "grinder_ip": self.gbs_machine.grinder_ip,
-            },
-        )
+        self.hass.bus.async_fire(EVENT_GBS_GRIND, payload)
 
     @callback
     def _handle_gbs_brew_start(self, script_id: int | None) -> None:
         """Handle incoming POST /api/v2/scripts/execute (knob press on grinder)."""
+        payload = {
+            "entry_id": self.config_entry.entry_id,
+            "script_id": script_id,
+            "target_weight_g": (
+                self.gbs_machine.last_grind_result.target_weight_g
+                if self.gbs_machine.last_grind_result
+                else None
+            ),
+            "grinder_ip": self.gbs_machine.grinder_ip,
+        }
+        self._queue_grind_event("gbs_brew_started", payload)
         self._sync_gbs_into_data()
         self._start_maro_fast_poll()
-        self.hass.bus.async_fire(
-            EVENT_GBS_BREW_START,
-            {
-                "entry_id": self.config_entry.entry_id,
-                "script_id": script_id,
-                "target_weight_g": (
-                    self.gbs_machine.last_grind_result.target_weight_g
-                    if self.gbs_machine.last_grind_result
-                    else None
-                ),
-                "grinder_ip": self.gbs_machine.grinder_ip,
-            },
-        )
+        self.hass.bus.async_fire(EVENT_GBS_BREW_START, payload)
 
     @callback
     def _stop_maro_fast_poll(self) -> None:
-        """Cancel any running MARO Model 1 fast-poll task."""
-        if self._maro_fast_poll_task is not None and not self._maro_fast_poll_task.done():
-            self._maro_fast_poll_task.cancel()
+        """Cancel any running MARO Model 1 fast-poll task (never self-cancelling mid-refresh)."""
+        task = self._maro_fast_poll_task
+        if task is not None and not task.done():
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if task is not current:
+                task.cancel()
         self._maro_fast_poll_task = None
 
+    def _get_maro_cloud_coordinators(self) -> list[Any]:
+        """Return loaded MARO Model 1 coordinators that have MARO Home Cloud enabled."""
+        coords = list(
+            (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
+        )
+        return [c for c in coords if getattr(c, "cloud_enabled", True)]
+
     @callback
-    def _start_maro_fast_poll(self) -> None:
-        """Fast-poll loaded MARO Model 1 coordinators while a GbS shot is running."""
+    def _start_maro_fast_poll(self, *, initial_delay_s: float | None = None) -> None:
+        """Fast-poll loaded Cloud-enabled MARO Model 1 coordinators while a GbS shot is running."""
         if not self.gbs_enabled or not self.maro_auto_sync:
             return
 
         maro_entries = self.hass.config_entries.async_entries("maro_model_1")
-        maro_coordinators = list(
-            (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
-        )
+        maro_coordinators = self._get_maro_cloud_coordinators()
         if maro_entries and not any(
             entry.state == ConfigEntryState.LOADED for entry in maro_entries
         ):
@@ -353,14 +480,34 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if not maro_coordinators:
             return
 
+        delay = (
+            self._maro_fast_poll_initial_delay_s
+            if initial_delay_s is None
+            else max(0.0, float(initial_delay_s))
+        )
         self._stop_maro_fast_poll()
-        task = self.hass.async_create_task(
-            self._async_fast_poll_maro(),
+        task = self.config_entry.async_create_background_task(
+            self.hass,
+            self._async_fast_poll_maro(initial_delay_s=delay),
             name=f"{DOMAIN}_maro_fast_poll",
         )
         self._maro_fast_poll_task = None if task.done() else task
 
-    async def _async_fast_poll_maro(self) -> None:
+    @callback
+    def _handle_maro_status_changed(self, event: Event) -> None:
+        """React to MARO Model 1 Firmware 2.2+ local status transitions during an active GbS brew."""
+        if not self.gbs_enabled or not self.maro_auto_sync:
+            return
+        if self.gbs_machine.phase() != "running":
+            return
+        data = event.data or {}
+        old_status = str(data.get("old_status") or "").lower()
+        new_status = str(data.get("new_status") or "").lower()
+        # Once MARO's local API reports brewing finished, offset slightly past MARO's own +8s check
+        if old_status == "brewing" and new_status not in ("brewing", "offline", "panic"):
+            self._start_maro_fast_poll(initial_delay_s=min(12.0, self._maro_fast_poll_initial_delay_s))
+
+    async def _async_fast_poll_maro(self, *, initial_delay_s: float | None = None) -> None:
         """Gently check MARO Model 1 for a completed shot during an active GbS brew.
 
         Uses MARO's lightweight single-call metadata probe (`async_check_for_new_shot`,
@@ -368,8 +515,13 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         MARO's servers are never hammered.
         """
         try:
-            if self._maro_fast_poll_initial_delay_s > 0:
-                await asyncio.sleep(self._maro_fast_poll_initial_delay_s)
+            delay = (
+                self._maro_fast_poll_initial_delay_s
+                if initial_delay_s is None
+                else initial_delay_s
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
 
             attempts = 0
             while (
@@ -378,9 +530,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 and self.maro_auto_sync
             ):
                 attempts += 1
-                maro_coordinators = list(
-                    (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
-                )
+                maro_coordinators = self._get_maro_cloud_coordinators()
                 if not maro_coordinators:
                     break
                 for coord in maro_coordinators:
@@ -456,19 +606,18 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             source=source,
         )
         self._stop_maro_fast_poll()
+        payload = {
+            "entry_id": self.config_entry.entry_id,
+            "duration_s": round(record.duration_ms / 1000.0, 1),
+            "weight_g": record.weight_g,
+            "aborted": record.aborted,
+            "in_grinder_range": record.in_grinder_range,
+            "source": record.source,
+            "target_weight_g": record.target_weight_g,
+        }
+        self._queue_grind_event("gbs_shot_reported", payload)
         self._sync_gbs_into_data()
-        self.hass.bus.async_fire(
-            EVENT_GBS_SHOT_REPORTED,
-            {
-                "entry_id": self.config_entry.entry_id,
-                "duration_s": round(record.duration_ms / 1000.0, 1),
-                "weight_g": record.weight_g,
-                "aborted": record.aborted,
-                "in_grinder_range": record.in_grinder_range,
-                "source": record.source,
-                "target_weight_g": record.target_weight_g,
-            },
-        )
+        self.hass.bus.async_fire(EVENT_GBS_SHOT_REPORTED, payload)
         return record
 
     def abort_gbs_shot(self, *, source: str = "user_abort") -> GbsShotRecord:
@@ -553,6 +702,12 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         # ── Path 3: Local On-Grinder HTTPS/WSS ───────────────────────────────
         if self.local_wss_enabled and self.local_wss is not None:
             await self._async_poll_local_wss(data)
+
+        # Refresh GbS snapshot right before returning so knob presses during I/O are never lost
+        data.gbs_server_running = self.gbs_server.running
+        data.gbs_server_error = self.gbs_server.last_error
+        data.gbs = self.gbs_machine.snapshot()
+        data.last_maro_shot = self._last_maro_shot
 
         self._initialized = True
         return data
@@ -789,19 +944,113 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         assert self.local_wss is not None
         try:
             snap = await self.local_wss.async_fetch_snapshot(include_config=False)
+            self._local_wss_consecutive_failures = 0
+            self._local_wss_auth_reauth_started = False
+            if (
+                not self._local_wss_tls_verified_once
+                or self._local_wss_cert_reauth_started
+                or self._local_wss_auth_reauth_started
+            ):
+                self._local_wss_tls_verified_once = True
+                self._local_wss_cert_reauth_started = False
+                self._local_wss_auth_reauth_started = False
+                ir.async_delete_issue(self.hass, DOMAIN, self._cert_mismatch_issue_id())
+                self._abort_open_local_wss_reauth_flows()
+
             data.local_wss = snap
             # Enrich identity from RequestNachineInfo if Cloud is disabled
-            mi = snap.machine_info.get("data") if isinstance(snap.machine_info.get("data"), dict) else snap.machine_info
+            mi = (
+                snap.machine_info.get("data")
+                if isinstance(snap.machine_info.get("data"), dict)
+                else snap.machine_info
+            )
             if isinstance(mi, dict):
                 if not data.serial and mi.get("serial"):
                     data.serial = str(mi["serial"])
                 if not data.hmi_sw_version and mi.get("swVersion"):
                     data.hmi_sw_version = str(mi["swVersion"])
-        except LocalWssError as err:
+        except LocalWssCertificateError as err:
+            data.local_wss = LocalWssSnapshot(connected=False, last_error=str(err))
+            self._handle_local_wss_certificate_error()
+        except LocalWssAuthError as err:
             data.local_wss = LocalWssSnapshot(connected=False, last_error=str(err))
             if not self.cloud_enabled and not self.gbs_enabled:
+                raise ConfigEntryAuthFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_local_auth",
+                    translation_placeholders={"host": self.local_wss.host},
+                ) from err
+            if not self._local_wss_auth_reauth_started:
+                self._local_wss_auth_reauth_started = True
+                self.config_entry.async_start_reauth(
+                    self.hass, context={"mk_local_wss_reauth": True}
+                )
+        except LocalWssError as err:
+            self._local_wss_consecutive_failures += 1
+            if (
+                self._initialized
+                and data.local_wss.connected
+                and self._local_wss_consecutive_failures <= LOCAL_WSS_TOLERATED_FAILURES
+            ):
+                _LOGGER.debug(
+                    "Transient local WSS failure #%d on %s (keeping last snapshot): %s",
+                    self._local_wss_consecutive_failures,
+                    self.local_wss.host,
+                    err,
+                )
+                return
+            data.local_wss = LocalWssSnapshot(connected=False, last_error=str(err))
+            if not self.cloud_enabled and not self.gbs_enabled and self._initialized:
                 raise UpdateFailed(f"Local E64 WS WSS error: {err}") from err
             _LOGGER.debug("Local E64 WS WSS unreachable: %s", err)
+
+    def _handle_local_wss_certificate_error(self) -> None:
+        """Distinguish legacy unpinned, expired pin, and rotated cert without leaking credentials."""
+        assert self.local_wss is not None
+        pinned_cert = str(self.config_entry.data.get(CONF_LOCAL_CERTIFICATE) or "").strip()
+        if not pinned_cert:
+            # Legacy v1.0.x unpinned entry: keep local_wss_tls_unpinned Repair active
+            return
+
+        pin_expired = False
+        try:
+            cert_info, _ = bundle_expiry_summary(pinned_cert)
+            if is_certificate_expired(cert_info):
+                pin_expired = True
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    self._cert_expiring_issue_id(),
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.ERROR,
+                    translation_key="local_wss_certificate_expired",
+                    translation_placeholders={
+                        "name": self.config_entry.title,
+                        "date": cert_info.not_after.date().isoformat(),
+                    },
+                )
+        except E64CertificateError:
+            pass
+
+        if not pin_expired:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._cert_mismatch_issue_id(),
+                is_fixable=True,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="local_wss_certificate_mismatch",
+                translation_placeholders={
+                    "name": self.config_entry.title,
+                    "host": self.local_wss.host,
+                },
+                data={"entry_id": self.config_entry.entry_id},
+            )
+            if not self._local_wss_cert_reauth_started:
+                self._local_wss_cert_reauth_started = True
+                self.config_entry.async_start_reauth(
+                    self.hass, context={"mk_tls_reauth": True}
+                )
 
     def _pick_device(self, devices: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not devices:
@@ -821,22 +1070,21 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     def _fire_new_grind_event(self, summary: GrindSummary | None) -> None:
         if summary is None:
             return
-        self.hass.bus.async_fire(
-            EVENT_NEW_GRIND,
-            {
-                "entry_id": self.config_entry.entry_id,
-                "event_uuid": summary.event_uuid,
-                "dose_g": summary.dose_g,
-                "dose_target_g": summary.dose_target_g,
-                "grind_setting_um": summary.grind_setting_um,
-                "grind_setting_target_um": summary.grind_setting_target_um,
-                "grind_time_s": summary.grind_time_s,
-                "recipe_index": summary.recipe_index,
-                "recipe_mode": summary.recipe_mode,
-                "yield_g": summary.yield_g,
-                "shot_time_s": summary.shot_time_s,
-                "brew_ratio": summary.brew_ratio,
-                "shot_quality": summary.shot_quality_overall,
-                "successful": summary.successful,
-            },
-        )
+        payload = {
+            "entry_id": self.config_entry.entry_id,
+            "event_uuid": summary.event_uuid,
+            "dose_g": summary.dose_g,
+            "dose_target_g": summary.dose_target_g,
+            "grind_setting_um": summary.grind_setting_um,
+            "grind_setting_target_um": summary.grind_setting_target_um,
+            "grind_time_s": summary.grind_time_s,
+            "recipe_index": summary.recipe_index,
+            "recipe_mode": summary.recipe_mode,
+            "yield_g": summary.yield_g,
+            "shot_time_s": summary.shot_time_s,
+            "brew_ratio": summary.brew_ratio,
+            "shot_quality": summary.shot_quality_overall,
+            "successful": summary.successful,
+        }
+        self.hass.bus.async_fire(EVENT_NEW_GRIND, payload)
+        self._queue_grind_event("grind_completed", payload)

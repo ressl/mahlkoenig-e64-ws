@@ -21,6 +21,7 @@ from .const import (
     CONF_GBS_FINISHING_HOLD,
     CONF_GBS_PORT,
     CONF_GBS_SHOT_WINDOW,
+    CONF_LOCAL_CERTIFICATE,
     CONF_LOCAL_VERIFY_SSL,
     CONF_LOCAL_WSS_PORT,
     CONF_MARO_AUTO_SYNC,
@@ -28,6 +29,7 @@ from .const import (
     CONF_STATS_SCAN_INTERVAL,
 )
 from .coordinator import MahlkoenigE64WsCoordinator
+from .tls import E64CertificateError, bundle_expiry_summary
 
 _CONFIG_ALLOWLIST_KEYS = (
     CONF_ENABLE_CLOUD,
@@ -72,8 +74,19 @@ async def async_get_config_entry_diagnostics(
         else {}
     )
 
+    pinned_cert = str(entry.data.get(CONF_LOCAL_CERTIFICATE) or "").strip()
+    tls_info: dict[str, Any] = {"pinned": bool(pinned_cert)}
+    if pinned_cert:
+        try:
+            cert_info, days_left = bundle_expiry_summary(pinned_cert)
+            tls_info["expires"] = cert_info.not_after.date().isoformat()
+            tls_info["days_until_expiry"] = days_left
+        except E64CertificateError:
+            tls_info["parse_error"] = True
+
     return {
         "config": _extract_allowlisted_config(entry),
+        "local_wss_tls": tls_info,
         "paths": {
             "cloud_enabled": coordinator.cloud_enabled,
             "cloud_connected": data.cloud_connected if data else False,
@@ -106,9 +119,9 @@ async def async_get_config_entry_diagnostics(
             "has_latest_grind": bool(data and data.latest_grind is not None),
             "recent_grinds_count": len(data.recent_grinds) if data else 0,
             "active_error_count": data.active_error_count if data else 0,
-            "standby": status.get("standby"),
+            "standby": status.get("standbyActive"),
             "disc_health_pct": status.get("discHealth"),
-            "motor_temp_c": status.get("motorTemp"),
+            "motor_temp_c": status.get("motorTemperature"),
             "local_wss_live_dd_um": data.local_wss.live_dd_um if data else None,
             "local_wss_grind_state": driver_data.get("grindState"),
         },

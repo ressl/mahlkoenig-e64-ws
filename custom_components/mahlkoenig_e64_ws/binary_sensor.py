@@ -18,6 +18,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .coordinator import E64WsCoordinatorData, MahlkoenigE64WsCoordinator
 from .entity import MahlkoenigE64WsEntity
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True, kw_only=True)
 class E64WsBinarySensorDescription(BinarySensorEntityDescription):

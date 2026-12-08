@@ -1,10 +1,15 @@
 blueprint:
-  name: "Mahlkönig E64 WS — MARO Model 1 Closed-Loop Grind-by-Sync"
+  name: "Mahlkönig E64 WS – MARO Model 1 Closed-Loop Grind-by-Sync"
   description: >
-    Automatically forwards every completed MARO Model 1 shot (`maro_model_1_new_shot`)
-    to the Mahlkönig E64 WS local Grind-by-Sync ('Xenia' M2M) server so the grinder
-    motor-adjusts its burrs for the next shot, and optionally sends a mobile notification.
+    Forwards completed MARO Model 1 shots (`maro_model_1_new_shot`) to the Mahlkönig E64 WS
+    local Grind-by-Sync ('Xenia' M2M) server with optional push notifications.
+    Note: The integration's built-in MARO Model 1 Auto-Sync switch already handles closed-loop
+    forwarding automatically; disable that switch if you prefer controlling forwarding through
+    this blueprint.
   domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  source_url: https://github.com/ressl/mahlkoenig-e64-ws/blob/main/blueprints/automation/mahlkoenig_e64_ws/maro_model_1_gbs_sync.yaml
   input:
     only_when_gbs_running:
       name: Only send when E64 WS rotary knob was pressed
@@ -13,23 +18,29 @@ blueprint:
         after pressing the grinder's rotary knob. Turn OFF to always send MARO shots.
       default: true
       selector:
-        boolean:
+        boolean: {}
     gbs_shot_running_sensor:
       name: E64 WS GbS Shot Running binary sensor
-      description: Select your Mahlkönig E64 WS `GbS shot running` binary sensor.
+      description: Select your Mahlkönig E64 WS GbS shot running binary sensor.
       default: ""
       selector:
         entity:
           domain: binary_sensor
+          integration: mahlkoenig_e64_ws
     notify_device:
       name: Optional Mobile Notification Service
       description: e.g. notify.mobile_app_iphone (leave empty to disable notifications).
       default: ""
       selector:
-        text:
+        text: {}
 
 mode: queued
 max: 5
+
+variables:
+  only_running: !input only_when_gbs_running
+  sensor_id: !input gbs_shot_running_sensor
+  notify_target: !input notify_device
 
 triggers:
   - trigger: event
@@ -43,10 +54,10 @@ conditions:
          and trigger.event.data.duration_s > 0 }}
   - condition: template
     value_template: >
-      {% set only_running = !input only_when_gbs_running %}
-      {% set sensor_id = !input gbs_shot_running_sensor %}
-      {% if not only_running or not sensor_id %}
+      {% if not only_running %}
         true
+      {% elif not sensor_id %}
+        false
       {% else %}
         {{ is_state(sensor_id, 'on') }}
       {% endif %}
@@ -61,11 +72,11 @@ actions:
   - choose:
       - conditions:
           - condition: template
-            value_template: "{{ (!input notify_device) | length > 0 }}"
+            value_template: "{{ notify_target | string | length > 0 }}"
         sequence:
-          - action: "{{ !input notify_device }}"
+          - action: "{{ notify_target }}"
             data:
               title: "Mahlkönig E64 WS · Grind-by-Sync"
               message: >
                 MARO Model 1 Shot ({{ trigger.event.data.duration_s }} s / {{ trigger.event.data.yield_g }} g)
-                an E64 WS gesendet{% if gbs_result.in_grinder_range %} — Mahlscheiben werden nachgeregelt!{% else %} (außerhalb 10–80 s GbS-Fenster).{% endif %}
+                an E64 WS gesendet{% if gbs_result.in_grinder_range %}: Mahlscheiben werden nachgeregelt!{% else %} (außerhalb 10–80 s GbS-Fenster).{% endif %}

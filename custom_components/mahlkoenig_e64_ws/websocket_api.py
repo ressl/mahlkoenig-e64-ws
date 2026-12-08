@@ -244,6 +244,7 @@ def ws_get_recipes(
     )
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/gbs_report_shot",

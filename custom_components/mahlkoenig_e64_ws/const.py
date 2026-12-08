@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mahlkoenig_e64_ws"
-VERSION = "1.0.6"
+VERSION = "1.1.0"
 MANUFACTURER = "Mahlkönig"
 DEFAULT_MODEL = "E64 WS"
 
@@ -112,6 +112,10 @@ CONF_LOCAL_WSS_PORT = "local_wss_port"
 CONF_LOCAL_ROLE = "local_role"
 CONF_LOCAL_PASSWORD = "local_password"
 CONF_LOCAL_VERIFY_SSL = "local_verify_ssl"
+CONF_LOCAL_CERTIFICATE = "local_certificate"
+
+LOCAL_CERTIFICATE_WARNING_DAYS = 30
+LOCAL_WSS_TOLERATED_FAILURES = 2
 
 # Polling & threshold options
 CONF_SCAN_INTERVAL = "scan_interval"
@@ -135,3 +139,4 @@ EVENT_GBS_GRIND = f"{DOMAIN}_gbs_grind"
 EVENT_GBS_BREW_START = f"{DOMAIN}_gbs_brew_start"
 EVENT_GBS_SHOT_REPORTED = f"{DOMAIN}_gbs_shot_reported"
 EVENT_MARO_NEW_SHOT = "maro_model_1_new_shot"
+EVENT_MARO_STATUS_CHANGED = "maro_model_1_status_changed"

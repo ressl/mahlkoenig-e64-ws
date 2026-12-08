@@ -13,6 +13,8 @@ from .analytics import mg_to_g, ms_to_s
 from .coordinator import MahlkoenigE64WsCoordinator
 from .entity import MahlkoenigE64WsEntity
 
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
     hass: HomeAssistant,

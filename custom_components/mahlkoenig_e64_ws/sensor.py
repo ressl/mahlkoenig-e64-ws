@@ -27,6 +27,8 @@ from homeassistant.util import dt as dt_util
 from .coordinator import E64WsCoordinatorData, MahlkoenigE64WsCoordinator
 from .entity import MahlkoenigE64WsEntity
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True, kw_only=True)
 class E64WsSensorDescription(SensorEntityDescription):
@@ -162,7 +164,6 @@ SENSORS: tuple[E64WsSensorDescription, ...] = (
     E64WsSensorDescription(
         key="live_scale_weight",
         translation_key="live_scale_weight",
-        icon="mdi:scale-bathroom",
         native_unit_of_measurement=UnitOfMass.GRAMS,
         device_class=SensorDeviceClass.WEIGHT,
         state_class=SensorStateClass.MEASUREMENT,
@@ -464,7 +465,8 @@ SENSORS: tuple[E64WsSensorDescription, ...] = (
     E64WsSensorDescription(
         key="gbs_phase",
         translation_key="gbs_phase",
-        icon="mdi:sync-circle",
+        device_class=SensorDeviceClass.ENUM,
+        options=["idle", "running", "finishing", "disabled"],
         requires_gbs=True,
         value_fn=lambda d: d.gbs.get("phase", "idle") if d.gbs_enabled else "disabled",
         attrs_fn=_gbs_phase_attributes,
@@ -554,6 +556,7 @@ class MahlkoenigE64WsSensor(MahlkoenigE64WsEntity, SensorEntity):
     """Sensor entity backed by the unified E64 WS coordinator."""
 
     entity_description: E64WsSensorDescription
+    _unrecorded_attributes = frozenset({"poll_count", "elapsed_s"})
 
     def __init__(
         self,

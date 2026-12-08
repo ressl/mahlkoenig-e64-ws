@@ -44,6 +44,10 @@ class LocalWssAuthError(LocalWssError):
     """Owner credentials rejected by the E64 WS local web interface."""
 
 
+class LocalWssCertificateError(LocalWssError):
+    """TLS certificate verification failed (mismatch, expired, or unpinned)."""
+
+
 def redact_secret(value: object, secret: str = "") -> str:
     """Redact bearer tokens and query-string secrets from logs and exceptions."""
     text = str(value)
@@ -88,7 +92,8 @@ class E64WsLocalWssClient:
         *,
         role: str = LOCAL_DEFAULT_ROLE,
         wss_port: int = LOCAL_WSS_DEFAULT_PORT,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
+        ssl_context: ssl.SSLContext | None = None,
         timeout_s: float = 15.0,
     ) -> None:
         self._session = session
@@ -96,7 +101,8 @@ class E64WsLocalWssClient:
         self._password = password
         self.role = role.strip() or LOCAL_DEFAULT_ROLE
         self.wss_port = int(wss_port)
-        self.verify_ssl = verify_ssl
+        self.verify_ssl = bool(verify_ssl or ssl_context is not None)
+        self._ssl_context = ssl_context
         self._timeout_s = timeout_s
 
         self._token: str | None = None
@@ -104,7 +110,13 @@ class E64WsLocalWssClient:
         self._msg_id: int = 1
 
     def _ssl_param(self) -> ssl.SSLContext | bool:
-        return bool(self.verify_ssl)
+        if self._ssl_context is not None:
+            return self._ssl_context
+        if self.verify_ssl:
+            return True
+        raise LocalWssCertificateError(
+            "Refusing to send E64 WS Owner credentials over unverified TLS; pin the certificate first"
+        )
 
     def _ws_timeout(self) -> aiohttp.ClientWSTimeout:
         return aiohttp.ClientWSTimeout(ws_close=self._timeout_s)
@@ -155,7 +167,15 @@ class E64WsLocalWssClient:
                     token = auth_header.removeprefix("Bearer ").strip()
         except LocalWssError:
             raise
+        except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
+            raise LocalWssCertificateError(
+                redact_secret(f"TLS certificate verification failed for {self.host}: {err}")
+            ) from None
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            if isinstance(getattr(err, "__cause__", None), ssl.SSLCertVerificationError):
+                raise LocalWssCertificateError(
+                    redact_secret(f"TLS certificate verification failed for {self.host}: {err}")
+                ) from None
             raise LocalWssError(redact_secret(f"Could not connect to E64 WS at {self.host}: {err}")) from None
 
         self._token = token
@@ -218,7 +238,7 @@ class E64WsLocalWssClient:
                         if retry_auth:
                             self._token = None
                             return await self.async_query_command(command_type, retry_auth=False)
-                        raise LocalWssAuthError(
+                        raise LocalWssError(
                             f"Grinder closed WSS connection on {command_type} (code={ws.close_code})"
                         )
                     elif msg.type == aiohttp.WSMsgType.ERROR:
@@ -227,7 +247,21 @@ class E64WsLocalWssClient:
                         )
         except LocalWssError:
             raise
+        except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
+            raise LocalWssCertificateError(
+                redact_secret(
+                    f"TLS certificate verification failed for {self.host}:{self.wss_port}: {err}",
+                    token,
+                )
+            ) from None
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            if isinstance(getattr(err, "__cause__", None), ssl.SSLCertVerificationError):
+                raise LocalWssCertificateError(
+                    redact_secret(
+                        f"TLS certificate verification failed for {self.host}:{self.wss_port}: {err}",
+                        token,
+                    )
+                ) from None
             raise LocalWssError(
                 redact_secret(f"Local WSS connection failed for {self.host}:{self.wss_port}: {err}", token)
             ) from None
@@ -293,7 +327,7 @@ class E64WsLocalWssClient:
                                 return await self.async_fetch_snapshot(
                                     include_config=include_config, retry_auth=False
                                 )
-                            raise LocalWssAuthError(
+                            raise LocalWssError(
                                 f"Grinder closed WSS session (code={ws.close_code})"
                             )
                         elif msg.type == aiohttp.WSMsgType.ERROR:
@@ -302,11 +336,27 @@ class E64WsLocalWssClient:
                             )
         except LocalWssAuthError:
             raise
+        except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
+            msg = redact_secret(
+                f"TLS certificate verification failed for {self.host}:{self.wss_port}: {err}",
+                token,
+            )
+            snapshot.connected = False
+            snapshot.last_error = msg
+            raise LocalWssCertificateError(msg) from None
         except LocalWssError as err:
             snapshot.connected = False
             snapshot.last_error = str(err)
             raise
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            if isinstance(getattr(err, "__cause__", None), ssl.SSLCertVerificationError):
+                msg = redact_secret(
+                    f"TLS certificate verification failed for {self.host}:{self.wss_port}: {err}",
+                    token,
+                )
+                snapshot.connected = False
+                snapshot.last_error = msg
+                raise LocalWssCertificateError(msg) from None
             msg = redact_secret(f"Local WSS error on {self.host}:{self.wss_port}: {err}", token)
             snapshot.connected = False
             snapshot.last_error = msg
