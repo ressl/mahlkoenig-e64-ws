@@ -1,4 +1,7 @@
 # Mahlkönig E64 WS for Home Assistant
+<!-- ressl-badges -->
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3776AB)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ressl&repository=mahlkoenig-e64-ws&category=integration)
 [![GitHub Release](https://badgen.net/github/tag/ressl/mahlkoenig-e64-ws?color=E09F3E&label=release)](https://github.com/ressl/mahlkoenig-e64-ws/releases)
@@ -141,7 +144,9 @@ node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-card
 
 Created and maintained by **Robert Ressl** ([ressl.ch](https://ressl.ch) · [@ressl](https://github.com/ressl)).
 
-If this integration makes your daily espresso routine better, consider supporting development: [Buy Me a Coffee](https://buymeacoffee.com/ressl).
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/ressl)
+
+If this integration makes your daily espresso routine better, consider supporting development.
 
 Licensed under the [MIT License](LICENSE).
 
