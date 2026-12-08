@@ -108,6 +108,7 @@ class GbsStateMachine:
         self.bg_set_temp: float = 93.0
         self.bg_sens_temp: float = 93.0
         self.tank_level: int = GBS_TANK_LEVEL_FULL
+        self.flowrate_ml_s: float = 0.0
 
         # Dynamic shot lifecycle state
         self._phase: str = "idle"  # idle | running | finishing
@@ -258,6 +259,7 @@ class GbsStateMachine:
         return {
             "REAL_EXTRACTION_TIME_MS": real_time_ms,
             "PU_SENS_FLOW_METER_VOLUME": volume_ml,
+            "PU_SENS_FLOW_METER_FLOWRATE": round(self.flowrate_ml_s, 2),
             "BG_SET_TEMP": round(self.bg_set_temp, 1),
             "BG_SENS_TEMP": round(self.bg_sens_temp, 1),
             "TANK_LEVEL": int(self.tank_level),
@@ -357,6 +359,10 @@ class GbsStateMachine:
         self.bg_sens_temp = round(float(sens_temp_c), 1)
         if set_temp_c is not None:
             self.bg_set_temp = round(float(set_temp_c), 1)
+
+    def set_flowrate(self, flowrate_ml_s: float) -> None:
+        """Update reported pump flowrate (ml/s; >15 ml/s for >3s signals a flush)."""
+        self.flowrate_ml_s = max(0.0, min(50.0, round(float(flowrate_ml_s), 2)))
 
     def snapshot(self, now: float | None = None) -> dict[str, Any]:
         """Serialize current GbS state for sensors and Lovelace cards."""

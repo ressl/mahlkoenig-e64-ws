@@ -1,35 +1,44 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.1.0)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.0)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
  * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
  *   2. custom:mahlkoenig-e64-ws-gbs-card       — Interactive Grind-by-Sync & MARO Auto-Sync control
- *   3. custom:mahlkoenig-e64-ws-history-card   — Grind setting sparkline & recent grinds table
- *   4. custom:mahlkoenig-e64-ws-recipes-card   — Mahlkönig Sync Cloud recipes & grinder slot map
+ *   3. custom:mahlkoenig-e64-ws-history-card   — Grind setting sparkline & local/cloud grinds table
+ *   4. custom:mahlkoenig-e64-ws-recipes-card   — Local on-grinder recipes, portafilters & Cloud recipes
  */
 
 (() => {
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
-  const VERSION = "1.1.0";
+  const VERSION = "1.2.0";
 
   const TRACKED_TRANSLATION_KEYS = new Set([
     "grind_setting",
     "grind_setting_live",
     "live_scale_weight",
     "live_grinder_state",
+    "portafilter_weight",
+    "gbs_predicted_grind_size",
+    "agsa_status",
     "dose_weight",
     "last_grind",
     "disc_health",
     "motor_temperature",
     "grinds_today",
+    "total_grinds",
+    "total_coffee_ground",
+    "active_errors",
+    "hardware_fault",
     "gbs_phase",
     "gbs_last_reported_time",
     "gbs_grinder_connected",
     "gbs_shot_running",
     "local_wss_connected",
+    "local_wss_stream_active",
     "cloud_connected",
     "maro_auto_sync",
+    "local_recipes_count",
     "cloud_recipes_count",
   ]);
 
@@ -454,6 +463,7 @@
       const o = this._overview;
       const title = this._config.title || o?.device_name || "Mahlkönig E64 WS";
       const paths = o?.paths || {};
+      const lw = o?.local_wss || {};
       const g = o?.latest_grind || {};
       const h = o?.health || {};
       const s = o?.stats || {};
@@ -468,8 +478,13 @@
       const motorTemp =
         h.motor_temperature ??
         findEntityByKey(this._hass, "motor_temperature", "_motor_temperature")?.state;
-      const liveScale = findEntityByKey(this._hass, "live_scale_weight", "_live_scale_weight")?.state;
-      const liveState = findEntityByKey(this._hass, "live_grinder_state", "_grinder_state_live_wss")?.state;
+      const liveScale =
+        lw.live_scale_weight_g ??
+        findEntityByKey(this._hass, "live_scale_weight", "_live_scale_weight")?.state;
+      const liveState =
+        lw.grind_state ??
+        findEntityByKey(this._hass, "live_grinder_state", "_grinder_state_live_wss")?.state;
+      const faults = Array.isArray(h.hardware_faults) ? h.hardware_faults : [];
       const healthPct =
         discHealth !== null && discHealth !== undefined && !Number.isNaN(Number(discHealth))
           ? Math.max(0, Math.min(100, Number(discHealth)))
@@ -488,6 +503,21 @@
         const cls = connected ? "ok" : "warn";
         return `<span class="pill ${cls}"><span class="dot"></span>${esc(label)}</span>`;
       };
+
+      const wssLabel = paths.local_wss_stream_active
+        ? "WSS Live"
+        : paths.local_db_synced
+        ? "LAN DB"
+        : "WSS";
+      const dialCap = paths.local_wss_connected
+        ? lw.gbs_predicted_um != null
+          ? `Live · Pred ${fmt(lw.gbs_predicted_um, 1, " µm")}`
+          : "Live WSS"
+        : "Last Grind";
+      const totalHint =
+        s.total_grinds != null
+          ? `${s.total_grinds} total${s.total_coffee_ground_kg != null ? ` · ${fmt(s.total_coffee_ground_kg, 2, " kg")}` : ""}`
+          : fmt(s.coffee_ground_today_g ?? 0, 1, " g");
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -516,35 +546,37 @@
             <div class="pills">
               ${pathBadge("Cloud", paths.cloud_enabled, paths.cloud_connected)}
               ${pathBadge("GbS", paths.gbs_enabled, paths.gbs_connected)}
-              ${pathBadge("WSS", paths.local_wss_enabled, paths.local_wss_connected)}
+              ${pathBadge(wssLabel, paths.local_wss_enabled, paths.local_wss_connected)}
+              ${faults.length ? `<span class="pill err"><span class="dot"></span>Fault (${faults.length})</span>` : ""}
+              ${h.active_errors > 0 ? `<span class="pill warn"><span class="dot"></span>Alert (${h.active_errors})</span>` : ""}
             </div>
           </div>
 
           <div class="hero">
             <div class="dial-wrap">
               ${this._buildDialSvg(um)}
-              <div class="dial-cap">${paths.local_wss_connected ? "Live WSS" : "Last Grind"}</div>
+              <div class="dial-cap">${esc(dialCap)}</div>
             </div>
             <div class="hero-metrics">
               <div class="tile">
                 <div class="k">Dose</div>
                 <div class="v">${esc(fmt(dose, 1, " g"))}</div>
-                <div class="hint">${liveScale && liveScale !== "unknown" && paths.local_wss_connected ? `Scale ${esc(fmt(liveScale, 1, " g"))}` : `Target ${esc(fmt(g.dose_target_g, 1, " g"))}`}</div>
+                <div class="hint">${liveScale != null && liveScale !== "unknown" && paths.local_wss_connected ? `Scale ${esc(fmt(liveScale, 1, " g"))}` : `Target ${esc(fmt(g.dose_target_g, 1, " g"))}`}</div>
               </div>
               <div class="tile">
                 <div class="k">Grind Time</div>
                 <div class="v">${esc(fmt(g.grind_time_s, 1, " s"))}</div>
-                <div class="hint">${esc(g.recipe_mode || "–")}</div>
+                <div class="hint">${esc(g.recipe_mode || lw.agsa_status || "–")}</div>
               </div>
               <div class="tile">
                 <div class="k">Today</div>
                 <div class="v">${esc(s.grinds_today ?? 0)}</div>
-                <div class="hint">${esc(fmt(s.coffee_ground_today_g ?? 0, 1, " g"))}</div>
+                <div class="hint">${esc(totalHint)}</div>
               </div>
               <div class="tile">
                 <div class="k">Motor Temp</div>
-                <div class="v">${esc(fmt(motorTemp, 0, " °C"))}</div>
-                <div class="hint">${h.standby_active ? "Standby" : "Active"}</div>
+                <div class="v">${esc(fmt(motorTemp, 1, " °C"))}</div>
+                <div class="hint">${h.standby_active ? "Standby" : lw.agsa_status ? `AGSA ${esc(lw.agsa_status)}` : "Active"}</div>
               </div>
             </div>
           </div>
@@ -553,8 +585,8 @@
             healthPct !== null
               ? `<div class="bar-wrap">
                   <div class="bar-hdr">
-                    <span>Burr Health (Discs)</span>
-                    <span><strong>${healthPct}%</strong> · ${esc(fmt(h.disc_usage_hours, 1, " h"))}</span>
+                    <span>Burr Health (${h.disc_health_source === "local_db_estimate" ? "Local Estimate" : "Discs"})</span>
+                    <span><strong>${healthPct}%</strong> · ${esc(fmt(h.disc_usage_hours, 2, " h"))}${lw.wifi_rssi_dbm != null ? ` · Wi-Fi ${esc(lw.wifi_rssi_dbm)} dBm` : ""}</span>
                   </div>
                   <div class="bar-track">
                     <div class="bar-fill" style="width:${healthPct}%;background:${healthColor}"></div>
@@ -759,7 +791,7 @@
             <div class="tile">
               <div class="k">MARO Auto-Sync</div>
               <div class="v">${o?.maro_auto_sync ? "ON" : "OFF"}</div>
-              <div class="hint">Closed-loop GbS</div>
+              <div class="hint">${o?.local_wss?.gbs_predicted_um != null ? `Pred ${esc(fmt(o.local_wss.gbs_predicted_um, 1, " µm"))}` : "Closed-loop GbS"}</div>
             </div>
           </div>
 
@@ -847,6 +879,7 @@
     constructor() {
       super(60000);
       this._items = [];
+      this._source = "sync_cloud";
     }
 
     static getStubConfig() {
@@ -863,6 +896,7 @@
         if (this._config.entry_id) msg.entry_id = this._config.entry_id;
         const res = await this._hass.callWS(msg);
         this._items = Array.isArray(res.items) ? res.items : [];
+        this._source = res.source || "sync_cloud";
         this._render();
       } catch (_err) {
         // Ignore
@@ -920,6 +954,12 @@
 
     _render() {
       const rows = this._items.slice(0, this._config.limit || 12);
+      const sourceLabel =
+        this._source === "local_db"
+          ? "Local SQLite DB (100% LAN)"
+          : this._source === "local_db+cloud"
+          ? "Local SQLite DB + Sync Cloud"
+          : "Sync Cloud grinds";
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_STYLES}
@@ -932,7 +972,7 @@
           <div class="hdr">
             <div>
               <div class="title">📈 ${esc(this._config.title || "Grind & Dial-In History")}</div>
-              <div class="sub">Burr micrometer trend (µm) & Sync Cloud grinds</div>
+              <div class="sub">Burr micrometer trend (µm) · ${esc(sourceLabel)}</div>
             </div>
             <span class="pill">${rows.length} grinds</span>
           </div>
@@ -954,7 +994,7 @@
                       .map(
                         (r) => `
                       <tr>
-                        <td>${esc(fmtTime(r.timestamp))}</td>
+                        <td>${esc(r.timestamp ? fmtTime(r.timestamp) : r.grind_id ? `#${r.grind_id}` : "–")}</td>
                         <td class="num"><strong>${esc(r.grind_setting_um ?? "–")} µm</strong></td>
                         <td class="num">${esc(fmt(r.dose_g, 1, " g"))}</td>
                         <td class="num">${esc(fmt(r.grind_time_s, 1, " s"))}</td>
@@ -968,7 +1008,7 @@
                       .join("")}
                   </tbody>
                 </table>`
-              : `<div class="empty">No Sync Cloud grinds recorded yet.</div>`
+              : `<div class="empty">No grinds recorded yet.</div>`
           }
         </ha-card>
       `;
@@ -1005,11 +1045,20 @@
     _render() {
       const recipes = Array.isArray(this._data.recipes) ? this._data.recipes : [];
       const slots = Array.isArray(this._data.slots) ? this._data.slots : [];
+      const localRecipes = Array.isArray(this._data.local_recipes) ? this._data.local_recipes : [];
+      const portafilters = Array.isArray(this._data.portafilters) ? this._data.portafilters : [];
       const slotMap = new Map(slots.map((s) => [s.cloud_recipe_id, s.slot]));
+      const activeLocalCount = localRecipes.filter((r) => r.active).length;
+
+      const subParts = [];
+      if (localRecipes.length) subParts.push(`${activeLocalCount}/${localRecipes.length} Local Slots`);
+      if (portafilters.length) subParts.push(`${portafilters.length} Portafilters`);
+      if (recipes.length || !localRecipes.length) subParts.push(`${recipes.length} Cloud Recipes`);
 
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_STYLES}
+          .sec-lbl { font-size: 11px; color: var(--mk-muted); text-transform: uppercase; letter-spacing: 0.4px; margin: 10px 0 6px; }
           .rec-list { display: flex; flex-direction: column; gap: 8px; }
           .rec {
             display: flex;
@@ -1021,19 +1070,68 @@
             background: var(--mk-surface);
             border: 1px solid var(--mk-border);
           }
+          .rec.inactive { opacity: 0.55; }
           .rec-name { font-weight: 700; font-size: 13px; }
           .rec-meta { font-size: 11px; color: var(--mk-muted); margin-top: 2px; }
+          .pf-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
         </style>
         <ha-card>
           <div class="hdr">
             <div>
-              <div class="title">☕ ${esc(this._config.title || "Mahlkönig Sync Recipes")}</div>
-              <div class="sub">${recipes.length} Cloud Recipes · ${slots.length} Grinder Slots</div>
+              <div class="title">☕ ${esc(this._config.title || "Mahlkönig E64 WS Recipes")}</div>
+              <div class="sub">${esc(subParts.join(" · "))}</div>
             </div>
           </div>
           ${
+            localRecipes.length
+              ? `<div class="sec-lbl">On-Grinder Slots (Local LAN)</div>
+                 <div class="rec-list">
+                  ${localRecipes
+                    .map((r) => {
+                      const target =
+                        r.dose_target_g != null
+                          ? `Dose ${fmt(r.dose_target_g, 1, "g")}`
+                          : r.grind_time_target_s != null
+                          ? `Time ${fmt(r.grind_time_target_s, 1, "s")}`
+                          : esc(r.mode || "Manual");
+                      const badge = r.selected
+                        ? `<span class="pill ok">Selected</span>`
+                        : r.active
+                        ? `<span class="pill blue">${esc(r.mode || "Active")}</span>`
+                        : `<span class="pill">Off</span>`;
+                      return `
+                        <div class="rec ${r.active ? "" : "inactive"}">
+                          <div>
+                            <div class="rec-name">Slot ${esc(r.slot)} · ${esc(r.type || "Recipe")}</div>
+                            <div class="rec-meta">
+                              ${esc(target)} · Burr ${esc(r.coarseness_um ?? "–")} µm${r.gbs_target_um != null ? ` (GbS ${esc(r.gbs_target_um)} µm)` : ""} ·
+                              Brew ${esc(fmt(r.brew_weight_target_g, 0, "g"))} / ${esc(fmt(r.brew_time_target_s, 0, "s"))}
+                            </div>
+                          </div>
+                          <div>${badge}</div>
+                        </div>`;
+                    })
+                    .join("")}
+                 </div>`
+              : ""
+          }
+          ${
+            portafilters.length
+              ? `<div class="sec-lbl">Taught-In Portafilters</div>
+                 <div class="pf-row">
+                  ${portafilters
+                    .map(
+                      (pf) =>
+                        `<span class="pill">PF #${esc(pf.portafilter_id)}: <strong>${esc(fmt(pf.weight_g, 1, " g"))}</strong> ±${esc(fmt(pf.tolerance_g, 1, "g"))}${pf.recipe_index ? ` → Slot ${esc(pf.recipe_index)}` : ""}</span>`
+                    )
+                    .join("")}
+                 </div>`
+              : ""
+          }
+          ${
             recipes.length
-              ? `<div class="rec-list">
+              ? `${localRecipes.length ? `<div class="sec-lbl">Sync Cloud Recipes</div>` : ""}
+                 <div class="rec-list">
                   ${recipes
                     .slice(0, 12)
                     .map((r) => {
@@ -1055,7 +1153,9 @@
                     })
                     .join("")}
                 </div>`
-              : `<div class="empty">No Cloud Recipes loaded yet.</div>`
+              : localRecipes.length
+              ? ""
+              : `<div class="empty">No local or Cloud recipes loaded yet.</div>`
           }
         </ha-card>
       `;

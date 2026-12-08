@@ -16,6 +16,7 @@ from .const import (
     CONF_BURR_HEALTH_THRESHOLD,
     CONF_ENABLE_CLOUD,
     CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_DEV_CONTROL,
     CONF_ENABLE_LOCAL_WSS,
     CONF_GBS_ACCEPT_BROWSER_HEADERS,
     CONF_GBS_FINISHING_HOLD,
@@ -23,6 +24,7 @@ from .const import (
     CONF_GBS_SHOT_WINDOW,
     CONF_LOCAL_CERTIFICATE,
     CONF_LOCAL_VERIFY_SSL,
+    CONF_LOCAL_WSS_LIVE_POLL,
     CONF_LOCAL_WSS_PORT,
     CONF_MARO_AUTO_SYNC,
     CONF_SCAN_INTERVAL,
@@ -34,6 +36,7 @@ from .tls import E64CertificateError, bundle_expiry_summary
 _CONFIG_ALLOWLIST_KEYS = (
     CONF_ENABLE_CLOUD,
     CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_DEV_CONTROL,
     CONF_ENABLE_LOCAL_WSS,
     CONF_MARO_AUTO_SYNC,
     CONF_GBS_PORT,
@@ -41,6 +44,8 @@ _CONFIG_ALLOWLIST_KEYS = (
     CONF_GBS_SHOT_WINDOW,
     CONF_GBS_ACCEPT_BROWSER_HEADERS,
     CONF_LOCAL_WSS_PORT,
+    CONF_LOCAL_WSS_LIVE_POLL,
+    CONF_ENABLE_LOCAL_DEV_CONTROL,
     CONF_LOCAL_VERIFY_SSL,
     CONF_SCAN_INTERVAL,
     CONF_STATS_SCAN_INTERVAL,
@@ -95,10 +100,14 @@ async def async_get_config_entry_diagnostics(
             "gbs_has_error": bool(coordinator.gbs_server.last_error),
             "local_wss_enabled": coordinator.local_wss_enabled,
             "local_wss_connected": data.local_wss.connected if data else False,
+            "local_wss_stream_active": data.local_wss.stream_active if data else False,
+            "local_db_synced": bool(data and data.local_db is not None),
             "local_wss_has_error": bool(data.local_wss.last_error) if data else False,
         },
         "firmware": {
             "model": data.model if data else None,
+            "board_revision": data.board_revision if data else None,
+            "rootfs_type": data.rootfs_type if data else None,
             "hmi_sw_version": data.hmi_sw_version if data else None,
             "esp_sw_version": data.esp_sw_version if data else None,
             "bundle_version": data.bundle_version if data else None,
@@ -117,12 +126,30 @@ async def async_get_config_entry_diagnostics(
         },
         "telemetry_summary": {
             "has_latest_grind": bool(data and data.latest_grind is not None),
+            "latest_grind_source": (
+                data.latest_grind.source if data and data.latest_grind else None
+            ),
             "recent_grinds_count": len(data.recent_grinds) if data else 0,
+            "local_db_total_grinds": (
+                data.local_db.total_grinds if data and data.local_db else None
+            ),
+            "local_recipes_count": (
+                len(data.local_db.recipes) if data and data.local_db else 0
+            ),
+            "local_portafilters_count": (
+                len(data.local_db.portafilters) if data and data.local_db else 0
+            ),
+            "gbs_predicted_um": (
+                data.local_db.gbs_predicted_um if data and data.local_db else None
+            ),
             "active_error_count": data.active_error_count if data else 0,
+            "hardware_fault_count": len(data.hardware_faults) if data else 0,
             "standby": status.get("standbyActive"),
             "disc_health_pct": status.get("discHealth"),
             "motor_temp_c": status.get("motorTemperature"),
             "local_wss_live_dd_um": data.local_wss.live_dd_um if data else None,
             "local_wss_grind_state": driver_data.get("grindState"),
+            "local_wss_agsa_status": driver_data.get("agsaStatus"),
+            "local_wifi_rssi_dbm": data.local_wss.wifi_rssi_dbm if data else None,
         },
     }

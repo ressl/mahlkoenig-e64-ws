@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mahlkoenig_e64_ws"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 MANUFACTURER = "Mahlkönig"
 DEFAULT_MODEL = "E64 WS"
 
@@ -76,15 +76,68 @@ GBS_MARO_FAST_POLL_INITIAL_DELAY_S = 20.0
 GBS_MARO_FAST_POLL_INTERVAL_S = 10.0
 GBS_MARO_FAST_POLL_MAX_ATTEMPTS = 8
 
-# Local On-Grinder HTTPS / WSS Live Telemetry
+# Local On-Grinder HTTPS / REST / WSS Live Telemetry & Local SQLite DB
 LOCAL_WSS_DEFAULT_PORT = 9997
 LOCAL_LOGIN_PATH = "/rest_api/login"
+LOCAL_DOWNLOAD_DATABASE_PATH = "/rest_api/download_database"
+LOCAL_DOWNLOAD_LOGS_PATH = "/rest_api/download_machine_logs"
+LOCAL_WIFI_INFO_PATH = "/rest_api/get_wifi_info"
+LOCAL_SCAN_WIFI_PATH = "/rest_api/scan_wifi"
+LOCAL_MACHINE_INFO_PATH = "/rest_api/get_machine_info"
+LOCAL_FW_UPDATE_STATE_PATH = "/rest_api/get_fw_update_state"
+LOCAL_REBOOT_PATH = "/rest_api/reboot"
+LOCAL_PING_PATH = "/rest_api/ping"
+LOCAL_VERSION_INFO_PATH = "/includeVersionInfo.php"
+LOCAL_UPLOAD_SPLASH_PATH = "/upload_splash_screen.php"
 LOCAL_DEFAULT_ROLE = "Owner"
 LOCAL_READ_ONLY_COMMANDS = (
     "RequestDriverState",
     "RequestDriverConfig",
     "RequestNachineInfo",
 )
+LOCAL_DEV_READ_COMMANDS = (
+    "RequestConfigManagerSettings",
+    "RequestLogMessages",
+    "RequestAdcConfig",
+)
+LOCAL_STOCK_GRINDER_ACTIONS = ("EspReset",)
+LOCAL_DEV_GRINDER_ACTIONS = (
+    "SetAgsaTargetDdValue",
+    "StopAgsa",
+    "StartGrindGbw",
+    "StartGrindGbt",
+    "StartGrindManual",
+    "Stop",
+    "StartTara",
+    "StartCalibration",
+    "SetBacklightBrightness",
+    "ToggleBacklightPower",
+    "NozzleLightRunStandby",
+    "NozzleLightStop",
+    "SetFanTemperatureCtrlEnabled",
+    "SetFan1Duty",
+    "SetFan2Duty",
+    "SetLanguage",
+    "AddBrewEvent",
+    "RcRotary",
+    "RcRotaryClick",
+    "RcRotaryLong",
+    "RcRotaryDouble",
+    "RcTopLeftClick",
+    "RcTopLeftLong",
+    "RcTopLeftPress",
+    "RcTopLeftRelease",
+    "RcBottomLeftClick",
+)
+LOCAL_DB_MAX_BYTES = 20 * 1024 * 1024
+LOCAL_LOGS_MAX_BYTES = 20 * 1024 * 1024
+LOCAL_SPLASH_MAX_BYTES = 2 * 1024 * 1024
+LOCAL_DB_MIN_REFRESH_INTERVAL_S = 30.0
+LOCAL_WIFI_SCAN_INTERVAL_S = 900.0
+LOCAL_WSS_ACTIVE_POLL_S = 0.5
+LOCAL_DISC_LIFETIME_S = 900_000.0  # 250 h = 100% wear (verified from libNgxUi.so)
+DEV_BURR_MIN_UM = 50.0  # Hard safety floor (500 deci-µm) to prevent burr contact
+DEV_BURR_MAX_UM = 1200.0  # Hard safety ceiling (12000 deci-µm)
 
 # Config entry keys
 CONF_ENABLE_CLOUD = "enable_cloud"
@@ -121,9 +174,12 @@ LOCAL_WSS_TOLERATED_FAILURES = 2
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_STATS_SCAN_INTERVAL = "stats_scan_interval"
 CONF_BURR_HEALTH_THRESHOLD = "burr_health_threshold"
+CONF_LOCAL_WSS_LIVE_POLL = "local_wss_live_poll"
+CONF_ENABLE_LOCAL_DEV_CONTROL = "enable_local_dev_control"
 
 DEFAULT_SCAN_INTERVAL = 60
 DEFAULT_STATS_SCAN_INTERVAL = 300
+DEFAULT_LOCAL_WSS_LIVE_POLL = 5
 SLOW_TIER_INTERVAL = 1800
 
 DEFAULT_GBS_BIND_HOST = "0.0.0.0"

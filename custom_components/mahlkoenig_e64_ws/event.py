@@ -22,7 +22,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up the native Mahlkönig E64 WS grind & GbS EventEntity."""
     coordinator = entry.runtime_data
-    if not (coordinator.cloud_enabled or coordinator.gbs_enabled):
+    if not (coordinator.cloud_enabled or coordinator.gbs_enabled or coordinator.local_wss_enabled):
         return
     async_add_entities([MahlkoenigGrindEventEntity(coordinator)])
 

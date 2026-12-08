@@ -13,6 +13,51 @@
       "live_grinder_state": {
         "default": "mdi:state-machine"
       },
+      "portafilter_weight": {
+        "default": "mdi:weight"
+      },
+      "portafilter_final_weight": {
+        "default": "mdi:weight-gram"
+      },
+      "local_gbs_state": {
+        "default": "mdi:sync"
+      },
+      "grind_failure": {
+        "default": "mdi:alert-circle-check-outline"
+      },
+      "wifi_rssi": {
+        "default": "mdi:wifi"
+      },
+      "wifi_mode": {
+        "default": "mdi:wifi-cog"
+      },
+      "fw_update_state": {
+        "default": "mdi:update"
+      },
+      "overshoot_weight": {
+        "default": "mdi:scale-balance"
+      },
+      "gbs_predicted_grind_size": {
+        "default": "mdi:auto-fix"
+      },
+      "agsa_status": {
+        "default": "mdi:cog-transfer-outline"
+      },
+      "fan1_rpm": {
+        "default": "mdi:fan"
+      },
+      "fan2_rpm": {
+        "default": "mdi:fan"
+      },
+      "total_coffee_ground": {
+        "default": "mdi:sack"
+      },
+      "successful_grinds": {
+        "default": "mdi:check-all"
+      },
+      "last_loadcell_calibration": {
+        "default": "mdi:calendar-check-outline"
+      },
       "gbs_phase": {
         "default": "mdi:sync-circle",
         "state": {
@@ -37,6 +82,24 @@
     "binary_sensor": {
       "machine_ready_for_gbs": {
         "default": "mdi:coffee-maker-check-outline"
+      },
+      "local_wss_stream_active": {
+        "default": "mdi:lan-connect"
+      },
+      "hardware_fault": {
+        "default": "mdi:alert-octagon-outline"
+      },
+      "esp_alive": {
+        "default": "mdi:chip"
+      },
+      "esp_update_required": {
+        "default": "mdi:cellphone-arrow-down"
+      },
+      "overheat_warning": {
+        "default": "mdi:thermometer-alert"
+      },
+      "portafilter_detection_enabled": {
+        "default": "mdi:coffee-maker-outline"
       },
       "standby_active": {
         "default": "mdi:power-sleep"
@@ -68,6 +131,18 @@
       },
       "mark_notifications_read": {
         "default": "mdi:bell-check-outline"
+      },
+      "reboot": {
+        "default": "mdi:restart"
+      },
+      "reset_esp": {
+        "default": "mdi:wifi-refresh"
+      },
+      "dev_stop_agsa": {
+        "default": "mdi:hand-back-right-outline"
+      },
+      "dev_tare_scale": {
+        "default": "mdi:scale-balance"
       }
     },
     "number": {
@@ -82,11 +157,23 @@
       },
       "gbs_machine_temp": {
         "default": "mdi:thermometer-water"
+      },
+      "gbs_machine_target_temp": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "dev_target_burr_distance": {
+        "default": "mdi:dialpad"
       }
     },
     "select": {
       "cloud_recipe": {
         "default": "mdi:book-open-page-variant"
+      },
+      "local_recipe": {
+        "default": "mdi:coffee-maker-check-outline"
+      },
+      "gbs_machine_status": {
+        "default": "mdi:state-machine"
       }
     }
   }

@@ -130,6 +130,10 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
             new=AsyncMock(return_value={"brewTime": [2000, 4000]}),
         ),
         patch(
+            "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_device_settings",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
             "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_firmware_releases",
             new=AsyncMock(return_value=[{"versionText": "1.17.0", "notes": "GbS stability"}]),
         ),
@@ -344,6 +348,22 @@ async def test_manifest_translations_and_brand_assets_valid(hass: HomeAssistant)
     # Brand PNGs exist for HACS brands check
     for png in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
         assert (base / "brand" / png).is_file()
+
+    # icons.json, services.yaml, and dashboard YAMLs parse cleanly
+    from homeassistant.util.yaml import load_yaml
+
+    def _validate_extra_assets() -> None:
+        json.loads((base / "icons.json").read_text(encoding="utf-8"))
+        services_data = load_yaml(str(base / "services.yaml"))
+        assert isinstance(services_data, dict)
+        assert "get_local_database_summary" in services_data
+        assert "upload_splash_screen" in services_data
+        dash_dir = Path(__file__).parent.parent / "dashboards"
+        for dash in dash_dir.glob("*.yaml"):
+            parsed = load_yaml(str(dash))
+            assert isinstance(parsed, dict)
+
+    await hass.async_add_executor_job(_validate_extra_assets)
 
     # All 4 Lovelace custom card tags declared
     for tag in (

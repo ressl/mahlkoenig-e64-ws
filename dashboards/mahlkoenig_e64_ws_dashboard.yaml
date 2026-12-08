@@ -83,6 +83,14 @@ views:
             entity: sensor.mahlkonig_e64_ws_motor_temperature
             name: Motortemperatur
             color: orange
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_gbs_predicted_grind_setting
+            name: GbS Ziel-Mahlgrad
+            color: deep-purple
+          - type: tile
+            entity: sensor.mahlkonig_e64_ws_agsa_motor_status
+            name: AGSA Motorstatus
+            color: cyan
 
           - type: heading
             heading: Schnellsteuerung
@@ -171,10 +179,10 @@ views:
             color: indigo
 
           - type: heading
-            heading: Mahlkönig Sync Cloud-Rezepte
+            heading: Rezepte & Slots (Lokal & Cloud)
             icon: mdi:book-open-variant
           - type: custom:mahlkoenig-e64-ws-recipes-card
-            title: Cloud-Rezepte & Slots
+            title: Rezepte & Slots (Lokal / Cloud)
             grid_options:
               columns: full
 
@@ -202,6 +210,12 @@ views:
                 name: Lokales GbS verbunden
               - entity: binary_sensor.mahlkonig_e64_ws_local_wss_connected
                 name: Lokales WSS verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_local_wss_live_stream_active
+                name: Lokaler WSS-Livestream aktiv
+              - entity: binary_sensor.mahlkonig_e64_ws_hardware_fault
+                name: Hardware-Fehler
+              - entity: sensor.mahlkonig_e64_ws_wi_fi_signal_strength
+                name: WLAN-Signalstärke
               - entity: binary_sensor.mahlkonig_e64_ws_standby_active
                 name: Standby aktiv
               - entity: sensor.mahlkonig_e64_ws_burr_health
@@ -242,12 +256,20 @@ views:
                 name: GbS Shot-Fenster (s)
               - entity: number.mahlkonig_e64_ws_gbs_reported_temperature
                 name: GbS gemeldete Temperatur (°C)
+              - entity: number.mahlkonig_e64_ws_gbs_target_temperature
+                name: GbS Zieltemperatur (°C)
+              - entity: select.mahlkonig_e64_ws_gbs_emulated_machine_status
+                name: GbS Maschinenstatus
+              - entity: select.mahlkonig_e64_ws_local_grinder_recipe
+                name: Lokales Mühlen-Rezept
               - entity: select.mahlkonig_e64_ws_selected_cloud_recipe
                 name: Ausgewähltes Cloud-Rezept
               - entity: button.mahlkonig_e64_ws_gbs_arm_shot
                 name: GbS Bezug scharfschalten
               - entity: button.mahlkonig_e64_ws_gbs_abort_shot
                 name: GbS Bezug abbrechen
+              - entity: button.mahlkonig_e64_ws_reboot_grinder
+                name: Mühle neu starten
               - entity: button.mahlkonig_e64_ws_mark_notifications_read
                 name: Meldungen als gelesen markieren
             grid_options:

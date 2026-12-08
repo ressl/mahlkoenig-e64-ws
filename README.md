@@ -7,50 +7,54 @@
 [![Validate](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml/badge.svg)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
 [![License: MIT](https://badgen.net/badge/License/MIT/purple)](LICENSE)
 
-Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency Lovelace Custom Cards with visual `<ha-form>` UI editors**, **Barista Dashboards**, and **Automation Blueprints** for the **Mahlkönig E64 WS** espresso grinder — combining **all three official stock-firmware communication paths** freely in a single unified device.
+Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency Lovelace Custom Cards with visual `<ha-form>` UI editors**, **Barista Dashboards**, and **Automation Blueprints** for the **Mahlkönig E64 WS** espresso grinder — combining **all three official stock-firmware communication paths** freely in a single unified device, now with **100 % local parity (zero Cloud required)** via persistent LAN WSS + in-memory local SQLite sync + Zeroconf auto-discovery.
 
 ![Mahlkönig E64 WS Overview Cockpit and Closed-Loop MARO Grind-by-Sync](docs/images/grinder-cockpit-and-gbs.png)
 
-> **Community Project:** Unofficial integration, not affiliated with or supported by Mahlkönig or the Hemro Group. All three paths work strictly with unmodified stock firmware.
+> **Community Project:** Unofficial integration, not affiliated with or supported by Mahlkönig or the Hemro Group. All core features work strictly with unmodified stock firmware.
 
 ---
 
 ## Choose Your Paths (Mix & Match Freely)
 
-| Capability | 1. Sync Cloud | 2. Local Grind-by-Sync (M2M) | 3. Local On-Grinder WSS |
+| Capability | 1. Sync Cloud | 2. Local Grind-by-Sync (M2M) | 3. Local On-Grinder HTTPS / WSS + SQLite |
 | :--- | :---: | :---: | :---: |
 | **100 % Local LAN (Zero Cloud)** | ❌ | ✅ | ✅ |
+| **Zeroconf / mDNS Auto-Discovery (`_https._tcp.local.`)** | — | — | ✅ |
 | **TLS Certificate Pinning (TOFU) & Fixable Repairs** | Standard HTTPS | LAN HTTP (Xenia M2M) | ✅ |
-| **Live Burr Distance (`ddValueDum` in 0.1 µm), Live Scale & Grinder State** | Last grind | — | ✅ |
-| **Automatic Motorized Burr Adjustment (Closed-Loop MARO Model 1 Sync)** | — | ✅ | — |
-| **Dose, Deviation, Grind Time, Today & Lifetime Counters** | ✅ | — | — |
-| **Burr Health (`discHealth` %), Motor Temp, Active Errors & Firmware Updates** | ✅ | — | Motor NTC1 |
-| **Cloud Recipes & Grinder Slot Assignment (Slots 1–12)** | ✅ | — | — |
-| **Native `event.<device>_grind_event` Automation Entity** | ✅ | ✅ | — |
+| **Persistent Live WSS Stream (`ddValueDum` in 0.1 µm, Live Scale, AGSA, State)** | Last grind | — | ✅ (0.5 s active / 5 s idle) |
+| **Automatic Motorized Burr Adjustment (Closed-Loop MARO / Generic Scale GbS)** | — | ✅ | GbS Prediction (µm) |
+| **Dose, Deviation, Grind Time, Today & Lifetime Counters (`total_grinds`, kg)** | ✅ | — | ✅ (Local SQLite `HsgSqlite.db`) |
+| **Burr Health (%), Motor Temp, Active Alerts, Hardware Faults & Wi-Fi RSSI** | ✅ | — | ✅ (250 h wear est., exact alerts, NTC1, RSSI) |
+| **Recipes & Portafilters** | Cloud Recipes (Slots 1–12) | — | Local Slots 1–6 + Taught-In Portafilters |
+| **Reboot, ESP Reset & Custom Splash Screen Upload** | — | — | ✅ |
+| **Native `event.<device>_grind_event` Automation Entity** | ✅ | ✅ | ✅ (Instant local `grind_completed`) |
 
 ---
 
 ## Highlights
 
-### 1. Local Grind-by-Sync („Xenia“ M2M Server) + MARO Model 1 Closed-Loop Auto-Sync
-- Implements the native local HTTP protocol polled by the E64 WS every 2 s (`/api/v2/machine`, `/api/v2/mako`, `/api/v2/brewratio`, `/api/v2/scripts/execute`).
-- Feeds measured extraction time & cup yield directly back to the E64 WS so **the grinder automatically motor-adjusts its burrs** for the next shot.
-- **Native [MARO Model 1](https://github.com/ressl/maro-model-1) v2.2+ Synergy:** Listens natively to both `maro_model_1_new_shot` and MARO Firmware 2.2+ local `maro_model_1_status_changed` transitions (checking MARO Cloud promptly once local brewing completes, while cleanly skipping cloud probes on Local-only MARO setups).
-- Raises a **Home Assistant Repair warning** automatically if the configured GbS port (default `80`) cannot be bound.
+### 1. Local On-Grinder HTTPS / REST + Persistent WSS Stream + SQLite DB (100 % Local Parity)
+- **Zeroconf / mDNS Discovery:** Automatically discovers your E64 WS on the LAN (`_https._tcp.local.`, `grindername=HemroHsg-*`) and guides you straight through TLS certificate verification & Owner login.
+- **Strict TLS Certificate Pinning (TOFU) & Fixable Inline Repairs:** Never transmits your Owner password or session cookie over unverified TLS (`ssl=False`). Inspects and pins live certificates on `:443` and `:9997` before sending credentials, and monitors certificate expiry daily (30-day warning).
+- **Persistent Real-Time WSS Stream (`wss://<grinder-ip>:9997`):** Keeps a single authenticated WebSocket session open with adaptive polling (**0.5 s** while grinding/portafilter present, configurable **5 s** idle) streaming live burr distance (`ddValueDum` in 0.1 µm), live scale weight (g), grinder state, local GbS state, AGSA motor status, motor NTC1 temperature, cooling fan RPM, overshoot compensation, ESP status, and hardware fault diagnostics.
+- **In-Memory Local SQLite Sync (`POST /rest_api/download_database`):** Parses the grinder's checkpointed `HsgSqlite.db` completely in RAM (zero temp files, non-blocking executor) right after every completed grind and periodically — delivering **100 % local** dose weight & deviation, grind time, grind history sparkline & table, today & lifetime counters (`total_grinds`, `successful_grinds`, `total_coffee_ground` kg), local burr usage & health estimate (verified 250 h = 900,000 s formula), local on-grinder recipes (Slots 1–6 + GbS target µm), taught-in portafilters, exact raised/cleared active alerts, GbS grind-size prediction (`EffectiveGrindSizePrediction`), and last load-cell calibration date.
+- **Full Stock Local REST Controls:** Local hardware/firmware metadata (`/includeVersionInfo.php`), live Wi-Fi RSSI (dBm via `/rest_api/scan_wifi` matched privately against the grinder's connected network), clean local reboot (`/rest_api/reboot`), stock ESP co-processor reset (`GrinderAction/EspReset`), CSV machine logs export (`/rest_api/download_machine_logs`), and custom display splash-screen upload (`/upload_splash_screen.php`).
+- **Optional Opt-In Developer-Mode Control (`enable_local_dev_control`, default OFF):** Strictly opt-in for grinders running a `development` RootFS — exposes direct motorized burr distance control (`number.<device>_target_burr_distance` with **hard 50–1200 µm safety limits**), emergency stop (`StopAgsa`), scale tare (`StartTara`), and `send_dev_wss_action`.
 
-### 2. Local On-Grinder HTTPS / WSS Live Telemetry with TLS Pinning (TOFU)
-- Authenticates directly on your LAN using the grinder's regular **Owner** password (`POST /rest_api/login` + `wss://<grinder-ip>:9997`) to stream **real-time burr disc distance (`ddValueDum` in µm)**, **live scale weight (g)**, **live grinder state**, and **motor NTC1 temperature**.
-- **Strict TLS Certificate Pinning & Fixable Inline Repairs:** Never transmits your Owner password over unverified TLS (`ssl=False`). During setup, reconfigure, or via a one-click **Home Assistant Repair**, Home Assistant inspects the live grinder certificate without sending credentials, displays Subject, Issuer, validity dates, and SHA-256 fingerprint for confirmation, pins the certificate, and monitors certificate expiry daily (30-day warning).
-- Tolerates transient Wi-Fi glitches before marking WSS disconnected and starts cleanly even when the grinder is powered off at boot.
+### 2. Local Grind-by-Sync („Xenia“ M2M Server) + MARO Model 1 & Generic Scale Auto-Sync
+- Implements the complete local Xenia HTTP protocol polled by the E64 WS every 2 s (`/api/v2/machine`, `/api/v2/mako` incl. `PU_SENS_FLOW_METER_FLOWRATE`, `/api/v2/brewratio`, `/api/v2/scripts/execute`).
+- Feeds measured extraction time & cup yield directly back to the E64 WS so **the grinder automatically motor-adjusts its burrs** for the next shot.
+- **Native [MARO Model 1](https://github.com/ressl/maro-model-1) v2.2+ Synergy** + **Generic Espresso Machine / Smart Scale Blueprint** (Acaia, Bookoo, Decent, Felicita, La Marzocco, Gaggiuino, ESPHome).
+- Dedicated HA entities for emulated machine status (`select.gbs_machine_status`), separate sensor & target brew-group temperatures (`number.gbs_machine_temp` / `number.gbs_machine_target_temp`), water tank, and Repair warning if the GbS port cannot be bound.
 
 ### 3. Mahlkönig Sync Cloud (`sync.mahlkoenig.com`)
 - **Zero-DevTools Auto-Discovery:** Automatically discovers your Store ID and E64 WS (supports both Home/Consumer and Commercial Sync accounts with automatic `device-service` fallback).
-- **Complete Telemetry & Cloud Writes:** Dose weight & deviation, burr µm & deviation, grind time, paired Sync Scale metrics (yield, shot time, brew ratio, shot quality), midnight-resetting daily counters (`TOTAL_INCREASING`), burr health (`discHealth` %) & usage hours, firmware update entity, and full Cloud Recipe + slot management services.
+- **Complete Telemetry & Cloud Writes:** Seamless Local-first + Cloud fusion (deduplicated by `eventUuid`), paired Sync Scale metrics (yield, shot time, brew ratio, all 4 shot-quality metrics), device settings, firmware update entity, and Cloud Recipe + slot management services.
 
 ### 4. Native `EventEntity`, Persisted Controls & Bundled Lovelace Cards
-- **`event.<device>_grind_event` (e.g. `event.mahlkonig_e64_ws_grind_event`):** Native Home Assistant Event entity firing `grind_completed`, `gbs_grind`, `gbs_brew_started`, and `gbs_shot_reported` for one-click UI automations.
-- **Persisted Runtime Controls:** All `number` thresholds/tuning values (`RestoreNumber`) and `switch` states (`RestoreEntity`) survive Home Assistant restarts.
-- **4 Zero-Dependency Lovelace Custom Cards with Visual `<ha-form>` Editors:** Auto-registered at `/mahlkoenig_e64_ws/mahlkoenig-e64-ws-cards.js` (no extra HACS frontend repositories needed) with entity-stamp-driven instant updates.
+- **`event.<device>_grind_event`:** Native Home Assistant Event entity firing `grind_completed` (from Local DB/WSS **and** Cloud, deduplicated), `gbs_grind`, `gbs_brew_started`, and `gbs_shot_reported`.
+- **4 Zero-Dependency Lovelace Custom Cards with Visual `<ha-form>` Editors:** Auto-registered at `/mahlkoenig_e64_ws/mahlkoenig-e64-ws-cards.js` — all 4 cards now work **100 % locally without Cloud** (including local SQLite dial-in history sparkline, local slots 1–6, and taught-in portafilters).
 
 ![Mahlkönig E64 WS Dial-In History Sparkline and Cloud Recipes](docs/images/dialin-history-and-recipes.png)
 
@@ -61,14 +65,13 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 ### HACS (Recommended)
 1. Click the **Open in HACS** badge above (or **HACS → ⋮ → Custom repositories** → `https://github.com/ressl/mahlkoenig-e64-ws`, category **Integration**).
 2. Download **Mahlkönig E64 WS** and **restart Home Assistant**.
-3. Start setup via **Settings → Devices & Services → Add Integration → Mahlkönig E64 WS** (or click below):
+3. Wait for automatic **Zeroconf discovery** in **Settings → Devices & Services**, or click below:
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mahlkoenig_e64_ws)
 
-### Reconfiguring & Upgrading
-- Open **Settings → Devices & Services → Mahlkönig E64 WS → ⋮ → Reconfigure** at any time to enable, update, or disable Sync Cloud, Local Grind-by-Sync, or Local On-Grinder WSS (leave the Owner password blank to keep your saved password) without losing Recorder history.
-- **Upgrading from v1.0.x with Local WSS enabled:** Home Assistant automatically raises a fixable **Repair** so you can verify and pin your grinder's TLS certificate in one click before credentials are sent.
-- **Privacy-Preserving Diagnostics:** **⋮ → Download diagnostics** exports only a strict technical allowlist (zero credentials, emails, tokens, IDs, names, serial numbers, IPs, or raw payloads).
+### Reconfiguring & Privacy
+- Open **Settings → Devices & Services → Mahlkönig E64 WS → ⋮ → Reconfigure** at any time to enable, update, or disable Sync Cloud, Local Grind-by-Sync, or Local On-Grinder HTTPS/WSS without losing Recorder history.
+- **Privacy-Preserving Diagnostics:** **⋮ → Download diagnostics** exports only a strict technical allowlist (zero credentials, emails, SSIDs, BSSIDs, tokens, IDs, names, serial numbers, MACs, IPs, or raw DB/cloud payloads).
 
 ---
 
@@ -79,7 +82,8 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
   - [`dashboards/coffee_bar_maro_e64_dashboard.yaml`](dashboards/coffee_bar_maro_e64_dashboard.yaml) — 4-view Combined Espresso Bar Dashboard (**MARO Model 1 + Mahlkönig E64 WS**)
 - **Blueprints ([`blueprints/automation/mahlkoenig_e64_ws/`](blueprints/automation/mahlkoenig_e64_ws/)):**
   - [`maro_model_1_gbs_sync.yaml`](blueprints/automation/mahlkoenig_e64_ws/maro_model_1_gbs_sync.yaml) — Forward MARO Model 1 shots to E64 WS GbS with optional push notifications
-  - [`burr_health_and_error_alert.yaml`](blueprints/automation/mahlkoenig_e64_ws/burr_health_and_error_alert.yaml) — Push alerts for burr replacement threshold or active Sync Cloud errors
+  - [`generic_scale_or_machine_gbs_sync.yaml`](blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml) — Bridge any HA espresso machine or Bluetooth smart scale to E64 WS GbS (100 % local)
+  - [`burr_health_and_error_alert.yaml`](blueprints/automation/mahlkoenig_e64_ws/burr_health_and_error_alert.yaml) — Push alerts for burr replacement threshold or active grinder errors (local or Cloud)
 
 ---
 
@@ -87,10 +91,10 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 <summary><strong>Services, Events & Lovelace Card Reference</strong></summary>
 
 ### Lovelace Custom Cards
-- `custom:mahlkoenig-e64-ws-overview-card` — Micrometer burr dial, live scale/dose, burr health bar, motor temp & 3-path connection pills
-- `custom:mahlkoenig-e64-ws-gbs-card` — Interactive Grind-by-Sync control, MARO Auto-Sync status, last MARO shot, manual Time/Yield entry, Arm/Abort & recent GbS log
-- `custom:mahlkoenig-e64-ws-history-card` — Burr micrometer trend sparkline (µm) & recent Sync Cloud grinds table
-- `custom:mahlkoenig-e64-ws-recipes-card` — Mahlkönig Sync Cloud recipes & assigned grinder slots (Slots 1–12)
+- `custom:mahlkoenig-e64-ws-overview-card` — Micrometer burr dial, live scale/dose, GbS prediction, local/cloud burr health bar, Wi-Fi RSSI, motor temp & 3-path connection pills
+- `custom:mahlkoenig-e64-ws-gbs-card` — Interactive Grind-by-Sync control, MARO Auto-Sync status, GbS predicted µm, manual Time/Yield entry, Arm/Abort & recent GbS log
+- `custom:mahlkoenig-e64-ws-history-card` — Burr micrometer trend sparkline (µm) & recent grinds table (Local SQLite DB + Sync Cloud)
+- `custom:mahlkoenig-e64-ws-recipes-card` — Local on-grinder recipes (Slots 1–6), taught-in portafilters & Mahlkönig Sync Cloud recipes
 
 ### Services
 | Service | Purpose |
@@ -98,13 +102,19 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 | `mahlkoenig_e64_ws.report_shot` | Send measured duration (s) & yield weight (g) to the local GbS server (triggers burr adjustment) |
 | `mahlkoenig_e64_ws.abort_shot` | Abort active GbS shot (`MA_EXTRACTION_STATUS=2`, skips burr adjustment) |
 | `mahlkoenig_e64_ws.arm_shot` | Manually arm GbS into `ACTIVE SERVING` |
-| `mahlkoenig_e64_ws.set_gbs_machine_state` | Mirror espresso machine status (`on`/`off`/`eco`/`testing`/`fault`), temp & tank level |
+| `mahlkoenig_e64_ws.set_gbs_machine_state` | Mirror espresso machine status (`on`/`off`/`eco`/`testing`/`fault`), temps, tank level & flowrate |
+| `mahlkoenig_e64_ws.query_local_wss` | Run a read-only local WSS query (`RequestDriverState`, `RequestDriverConfig`, `RequestNachineInfo`) |
+| `mahlkoenig_e64_ws.get_local_database_summary` | Download & parse local `HsgSqlite.db` over LAN (totals, recipes, portafilters, alerts, service events) |
+| `mahlkoenig_e64_ws.get_local_machine_logs` | Download & parse local CSV grind & service logs ZIP over LAN |
+| `mahlkoenig_e64_ws.reboot` | Cleanly reboot the E64 WS locally via `POST /rest_api/reboot` |
+| `mahlkoenig_e64_ws.reset_esp` | Reset the E64 WS ESP Wi-Fi co-processor via stock WSS `GrinderAction/EspReset` |
+| `mahlkoenig_e64_ws.upload_splash_screen` | Upload a custom PNG/JPEG splash logo (max 480×360 px) to the grinder display |
+| `mahlkoenig_e64_ws.send_dev_wss_action` | Opt-in developer-RootFS WSS `GrinderAction` (with 50–1200 µm hard safety limits) |
 | `mahlkoenig_e64_ws.create_cloud_recipe` | Create a new Cloud Recipe in Mahlkönig Sync |
 | `mahlkoenig_e64_ws.update_cloud_recipe` | Update an existing Cloud Recipe |
 | `mahlkoenig_e64_ws.assign_recipe_slot` | Assign a Cloud Recipe to a grinder slot (1–12) |
 | `mahlkoenig_e64_ws.update_recipe_thresholds` | Update shot-quality tolerance thresholds |
 | `mahlkoenig_e64_ws.mark_notifications_read` | Mark unread Sync Cloud notifications as read |
-| `mahlkoenig_e64_ws.query_local_wss` | Run a read-only local WSS query (`RequestDriverState`, `RequestDriverConfig`, `RequestNachineInfo`) |
 | `mahlkoenig_e64_ws.force_refresh` | Trigger an immediate refresh across all enabled paths |
 
 ### Events

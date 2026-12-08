@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo, format_mac
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CLOUD_BASE_URL, CONF_LOCAL_HOST, DEFAULT_MODEL, DOMAIN, MANUFACTURER
@@ -38,7 +38,13 @@ class MahlkoenigE64WsEntity(CoordinatorEntity[MahlkoenigE64WsCoordinator]):
         )
         if data and data.serial:
             info["serial_number"] = data.serial
+        if data and data.mac_address:
+            info["connections"] = {(CONNECTION_NETWORK_MAC, format_mac(data.mac_address))}
         sw_version = (data.bundle_version or data.hmi_sw_version) if data else None
         if sw_version:
             info["sw_version"] = sw_version
+        if data and data.board_revision:
+            info["hw_version"] = data.board_revision
+        elif data and data.esp_sw_version:
+            info["hw_version"] = f"ESP {data.esp_sw_version}"
         return info

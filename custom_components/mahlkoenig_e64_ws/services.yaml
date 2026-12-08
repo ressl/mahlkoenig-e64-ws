@@ -113,6 +113,15 @@ set_gbs_machine_state:
           max: 110
           step: 0.5
           unit_of_measurement: "°C"
+    flowrate_ml_s:
+      name: Pump flowrate (ml/s)
+      description: Optional emulated flowrate (>15 ml/s for >3s signals a flush instead of an espresso shot).
+      selector:
+        number:
+          min: 0
+          max: 50
+          step: 0.5
+          unit_of_measurement: ml/s
 
 create_cloud_recipe:
   name: Create Cloud Recipe
@@ -323,3 +332,141 @@ query_local_wss:
             - RequestDriverState
             - RequestDriverConfig
             - RequestNachineInfo
+
+get_local_database_summary:
+  name: Get local grinder database summary
+  description: Download and parse the E64 WS internal SQLite database over LAN (recipes, portafilters, grind totals, alerts, service events, and safe settings — zero Cloud required).
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    refresh:
+      name: Force fresh download
+      description: Download a fresh database snapshot from the grinder instead of returning the cached snapshot.
+      default: true
+      selector:
+        boolean:
+    limit:
+      name: Row limit
+      description: Maximum number of recent grinds, alerts, and service events to include.
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+
+get_local_machine_logs:
+  name: Get local grinder machine logs (CSV)
+  description: Download and parse the E64 WS machine logs ZIP archive (/rest_api/download_machine_logs) directly over LAN.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    limit:
+      name: Maximum rows per log
+      default: 50
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box
+
+reboot:
+  name: Reboot grinder locally
+  description: Cleanly reboot the Mahlkönig E64 WS over LAN via POST /rest_api/reboot (stock firmware, Owner credentials).
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+
+reset_esp:
+  name: Reset ESP Wi-Fi co-processor
+  description: Trigger a stock-firmware ESP co-processor reset over local WSS (GrinderAction/EspReset).
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+
+upload_splash_screen:
+  name: Upload custom splash screen
+  description: Upload a custom PNG/JPEG splash logo (max 480x360 px) to the E64 WS display via /upload_splash_screen.php.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    file_path:
+      name: Local file path
+      description: Path to PNG/JPEG image inside Home Assistant allowlist_external_dirs.
+      selector:
+        text:
+    image_base64:
+      name: Base64 image data
+      description: "Alternative to file_path: base64-encoded PNG or JPEG bytes."
+      selector:
+        text:
+    filename:
+      name: Filename
+      default: splash.png
+      selector:
+        text:
+
+send_dev_wss_action:
+  name: Send developer-mode WSS GrinderAction (opt-in)
+  description: Execute a developer-RootFS WSS GrinderAction (requires 'Local developer-mode WSS control' enabled in options and a development RootFS image). Enforces 50–1200 µm hard safety bounds on SetAgsaTargetDdValue.
+  fields:
+    entry_id:
+      name: Config entry ID
+      selector:
+        text:
+    action_type:
+      name: Action type
+      required: true
+      selector:
+        select:
+          options:
+            - SetAgsaTargetDdValue
+            - StopAgsa
+            - StartTara
+            - StartGrindGbw
+            - StartGrindGbt
+            - StartGrindManual
+            - Stop
+            - StartCalibration
+            - SetBacklightBrightness
+            - ToggleBacklightPower
+            - NozzleLightRunStandby
+            - NozzleLightStop
+            - SetFanTemperatureCtrlEnabled
+            - SetFan1Duty
+            - SetFan2Duty
+            - SetLanguage
+            - AddBrewEvent
+            - RcRotary
+            - RcRotaryClick
+            - RcRotaryLong
+            - RcRotaryDouble
+            - RcTopLeftClick
+            - RcTopLeftLong
+            - RcTopLeftPress
+            - RcTopLeftRelease
+            - RcBottomLeftClick
+    target_um:
+      name: Target burr distance (µm)
+      description: Convenience parameter for SetAgsaTargetDdValue (50.0–1200.0 µm, automatically converted to 0.1 µm integer).
+      selector:
+        number:
+          min: 50
+          max: 1200
+          step: 0.5
+          unit_of_measurement: "µm"
+    data:
+      name: Additional action parameters
+      description: Optional JSON/dict fields for the chosen action (e.g. brightness, targetWeightGr, ticks, grindUuid).
+      selector:
+        object:

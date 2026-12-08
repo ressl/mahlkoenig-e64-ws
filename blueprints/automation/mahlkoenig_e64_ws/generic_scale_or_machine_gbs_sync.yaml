@@ -1,0 +1,91 @@
+blueprint:
+  name: "Mahlkönig E64 WS – Generic Espresso Machine / Smart Scale Grind-by-Sync"
+  description: >
+    Bridges ANY Home Assistant espresso machine or Bluetooth smart scale (e.g. Acaia, Bookoo,
+    Decent, Felicita, La Marzocco, Gaggiuino, ESPHome) directly to the Mahlkönig E64 WS local
+    Grind-by-Sync ('Xenia' M2M) server so the grinder automatically adjusts its burrs — 100 % local.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  source_url: https://github.com/ressl/mahlkoenig-e64-ws/blob/main/blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml
+  input:
+    brew_active_sensor:
+      name: Espresso machine / scale brewing binary sensor
+      description: Binary sensor that turns ON while a shot is pulling and OFF when the shot finishes.
+      selector:
+        entity:
+          domain: binary_sensor
+    shot_duration_sensor:
+      name: Shot duration sensor (seconds)
+      description: Numeric sensor reporting the finished shot's extraction time in seconds.
+      selector:
+        entity:
+          domain: sensor
+    yield_weight_sensor:
+      name: Beverage yield weight sensor (grams)
+      description: Numeric sensor reporting the finished beverage weight in the cup (g).
+      selector:
+        entity:
+          domain: sensor
+    only_when_gbs_running:
+      name: Only send when E64 WS rotary knob was pressed
+      default: true
+      selector:
+        boolean: {}
+    gbs_shot_running_sensor:
+      name: E64 WS GbS Shot Running binary sensor
+      default: ""
+      selector:
+        entity:
+          domain: binary_sensor
+          integration: mahlkoenig_e64_ws
+    settle_delay_seconds:
+      name: Settle delay after brew ends (seconds)
+      description: Brief delay before reading final scale weight and shot duration.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 15
+          unit_of_measurement: s
+
+mode: single
+
+variables:
+  only_running: !input only_when_gbs_running
+  gbs_running_id: !input gbs_shot_running_sensor
+  duration_entity: !input shot_duration_sensor
+  weight_entity: !input yield_weight_sensor
+  settle_delay: !input settle_delay_seconds
+
+triggers:
+  - trigger: state
+    entity_id: !input brew_active_sensor
+    from: "on"
+    to: "off"
+
+conditions:
+  - condition: template
+    value_template: >
+      {% if not only_running %}
+        true
+      {% elif not gbs_running_id %}
+        false
+      {% else %}
+        {{ is_state(gbs_running_id, 'on') }}
+      {% endif %}
+
+actions:
+  - delay:
+      seconds: "{{ settle_delay | int(2) }}"
+  - condition: template
+    value_template: >
+      {{ states(duration_entity) | is_number
+         and states(weight_entity) | is_number
+         and (states(duration_entity) | float(0)) > 0
+         and (states(weight_entity) | float(0)) > 0 }}
+  - action: mahlkoenig_e64_ws.report_shot
+    data:
+      duration_s: "{{ states(duration_entity) | float }}"
+      weight_g: "{{ states(weight_entity) | float }}"
+      source: "generic_gbs_blueprint"

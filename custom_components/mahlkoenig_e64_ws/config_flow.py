@@ -15,6 +15,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 import voluptuous as vol
 
 from .const import (
@@ -27,6 +28,7 @@ from .const import (
     CONF_DEVICE_SERIAL,
     CONF_ENABLE_CLOUD,
     CONF_ENABLE_GBS,
+    CONF_ENABLE_LOCAL_DEV_CONTROL,
     CONF_ENABLE_LOCAL_WSS,
     CONF_GBS_ACCEPT_BROWSER_HEADERS,
     CONF_GBS_BIND_HOST,
@@ -39,6 +41,7 @@ from .const import (
     CONF_LOCAL_PASSWORD,
     CONF_LOCAL_ROLE,
     CONF_LOCAL_VERIFY_SSL,
+    CONF_LOCAL_WSS_LIVE_POLL,
     CONF_LOCAL_WSS_PORT,
     CONF_MARO_AUTO_SYNC,
     CONF_SCAN_INTERVAL,
@@ -51,6 +54,7 @@ from .const import (
     DEFAULT_GBS_MACHINE_SERIAL,
     DEFAULT_GBS_PORT,
     DEFAULT_GBS_SHOT_WINDOW,
+    DEFAULT_LOCAL_WSS_LIVE_POLL,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_STATS_SCAN_INTERVAL,
     DOMAIN,
@@ -121,6 +125,9 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         self._pending_tofu: dict[str, Any] | None = None
         self._local_wss_retry_error: tuple[str, str] | None = None
         self._local_wss_prefill: dict[str, Any] | None = None
+        self._discovered_host: str | None = None
+        self._discovered_serial: str | None = None
+        self._discovered_name: str | None = None
 
     @staticmethod
     @callback
@@ -130,6 +137,84 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _active_entry(self) -> ConfigEntry | None:
         return self._reconfigure_entry or self._reauth_entry
+
+    # ── Zeroconf / mDNS Auto-Discovery ───────────────────────────────────────
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle local mDNS/Zeroconf discovery of a Mahlkönig E64 WS grinder."""
+        host = sanitize_local_host(str(discovery_info.host or ""))
+        if not host:
+            return self.async_abort(reason="unknown")
+
+        props = discovery_info.properties or {}
+        serial = str(props.get("serialno") or "").strip() or None
+        grinder_name = str(props.get("grindername") or "").strip()
+
+        # Check whether an existing entry already tracks this board serial or host
+        for existing in self._async_current_entries():
+            ex_host = str(existing.data.get(CONF_LOCAL_HOST) or "").strip()
+            ex_serial = str(existing.data.get(CONF_DEVICE_SERIAL) or "").strip()
+            ex_dev_id = str(existing.data.get(CONF_DEVICE_ID) or "").strip()
+            if (serial and serial in (ex_serial, ex_dev_id)) or (ex_host and ex_host == host):
+                if existing.data.get(CONF_ENABLE_LOCAL_WSS) and ex_host != host:
+                    self.hass.config_entries.async_update_entry(
+                        existing,
+                        data={**existing.data, CONF_LOCAL_HOST: host},
+                    )
+                return self.async_abort(reason="already_configured")
+
+        unique = serial or host
+        await self.async_set_unique_id(unique)
+        self._abort_if_unique_id_configured(updates={CONF_LOCAL_HOST: host})
+
+        self._discovered_host = host
+        self._discovered_serial = serial
+        self._discovered_name = (
+            f"Mahlkönig E64 WS ({serial})" if serial else (grinder_name or "Mahlkönig E64 WS")
+        )
+        self.context["title_placeholders"] = {
+            "name": self._discovered_name,
+            "host": host,
+        }
+        return await self.async_step_zeroconf_confirm()
+
+    async def async_step_zeroconf_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm setting up the Zeroconf-discovered E64 WS grinder."""
+        host = self._discovered_host or ""
+        name = self._discovered_name or "Mahlkönig E64 WS"
+        if user_input is not None:
+            self._data = {
+                CONF_DEVICE_NAME: str(user_input.get(CONF_DEVICE_NAME) or name).strip(),
+                CONF_ENABLE_CLOUD: bool(user_input.get(CONF_ENABLE_CLOUD, False)),
+                CONF_ENABLE_GBS: bool(user_input.get(CONF_ENABLE_GBS, True)),
+                CONF_ENABLE_LOCAL_WSS: True,
+                CONF_LOCAL_HOST: host,
+            }
+            if self._discovered_serial:
+                self._data[CONF_DEVICE_SERIAL] = self._discovered_serial
+            self._local_wss_prefill = {"host": host, "port": LOCAL_WSS_DEFAULT_PORT, "role": LOCAL_DEFAULT_ROLE}
+            return await self._async_next_step("user")
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_DEVICE_NAME, default=name): str,
+                vol.Required(CONF_ENABLE_GBS, default=True): bool,
+                vol.Required(CONF_ENABLE_CLOUD, default=False): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="zeroconf_confirm",
+            data_schema=schema,
+            description_placeholders={
+                "name": name,
+                "host": host,
+                "serial": self._discovered_serial or "—",
+            },
+        )
 
     # ── Step 1: Choose enabled communication paths ───────────────────────────
 
@@ -656,18 +741,19 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_finish_entry(self) -> ConfigFlowResult:
         """Assign unique ID and create the ConfigEntry."""
-        unique_id = (
-            self._data.get(CONF_DEVICE_ID)
-            or self._data.get(CONF_DEVICE_SERIAL)
-            or self._data.get(CONF_LOCAL_HOST)
-            or (
-                f"cloud_{self._data.get(CONF_CLOUD_USERNAME)}_{self._data.get(CONF_STORE_ID)}"
-                if self._data.get(CONF_ENABLE_CLOUD)
-                else f"gbs_{self._data.get(CONF_GBS_PORT, DEFAULT_GBS_PORT)}"
+        if not self.unique_id:
+            unique_id = (
+                self._data.get(CONF_DEVICE_ID)
+                or self._data.get(CONF_DEVICE_SERIAL)
+                or self._data.get(CONF_LOCAL_HOST)
+                or (
+                    f"cloud_{self._data.get(CONF_CLOUD_USERNAME)}_{self._data.get(CONF_STORE_ID)}"
+                    if self._data.get(CONF_ENABLE_CLOUD)
+                    else f"gbs_{self._data.get(CONF_GBS_PORT, DEFAULT_GBS_PORT)}"
+                )
             )
-        )
-        await self.async_set_unique_id(str(unique_id))
-        self._abort_if_unique_id_configured()
+            await self.async_set_unique_id(str(unique_id))
+            self._abort_if_unique_id_configured()
 
         title = str(self._data.get(CONF_DEVICE_NAME) or "Mahlkönig E64 WS")
         return self.async_create_entry(title=title, data=self._data)
@@ -835,6 +921,14 @@ class MahlkoenigE64WsOptionsFlow(OptionsFlowWithReload):
                     CONF_STATS_SCAN_INTERVAL,
                     default=opts.get(CONF_STATS_SCAN_INTERVAL, DEFAULT_STATS_SCAN_INTERVAL),
                 ): vol.All(vol.Coerce(int), vol.Range(min=60, max=3600)),
+                vol.Optional(
+                    CONF_LOCAL_WSS_LIVE_POLL,
+                    default=opts.get(CONF_LOCAL_WSS_LIVE_POLL, DEFAULT_LOCAL_WSS_LIVE_POLL),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
+                vol.Optional(
+                    CONF_ENABLE_LOCAL_DEV_CONTROL,
+                    default=opts.get(CONF_ENABLE_LOCAL_DEV_CONTROL, False),
+                ): bool,
                 vol.Required(
                     CONF_BURR_HEALTH_THRESHOLD,
                     default=opts.get(CONF_BURR_HEALTH_THRESHOLD, DEFAULT_BURR_HEALTH_THRESHOLD),

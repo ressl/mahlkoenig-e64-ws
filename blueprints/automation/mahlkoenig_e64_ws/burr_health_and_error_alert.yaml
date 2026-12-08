@@ -52,5 +52,5 @@ actions:
         {% if trigger.id == 'burr_due' %}
           Mahlscheiben-Zustand hat die Warnschwelle erreicht. Bitte Mahlscheiben prüfen.
         {% else %}
-          Die Mahlkönig E64 WS meldet einen aktiven Fehler in der Sync Cloud.
+          Die Mahlkönig E64 WS meldet einen aktiven Fehler.
         {% endif %}

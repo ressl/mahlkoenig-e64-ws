@@ -1,6 +1,16 @@
 {
   "config": {
+    "flow_title": "{name} ({host})",
     "step": {
+      "zeroconf_confirm": {
+        "title": "Discovered Mahlkönig E64 WS",
+        "description": "Found **{name}** at `{host}` (Board S/N: `{serial}`) on your local network. Choose which paths to enable — next you will verify its TLS certificate and enter the grinder's Owner password.",
+        "data": {
+          "device_name": "Grinder Name",
+          "enable_gbs": "Also enable Local Grind-by-Sync ('Xenia' M2M HTTP Server + MARO Auto-Sync)",
+          "enable_cloud": "Also enable Mahlkönig Sync Cloud API (sync.mahlkoenig.com)"
+        }
+      },
       "user": {
         "title": "Mahlkönig E64 WS — Choose Communication Paths",
         "description": "Enable any combination of the three official stock-firmware paths: Mahlkönig Sync Cloud (telemetry, burr health, cloud recipes), Local Grind-by-Sync ('Xenia' M2M server for automatic burr adjustment & MARO Model 1 Auto-Sync), and Local On-Grinder WSS (live burr µm over LAN with TLS certificate pinning).",
@@ -123,6 +133,8 @@
         "data": {
           "scan_interval": "Fast poll interval (seconds)",
           "stats_scan_interval": "Stats & errors poll interval (seconds)",
+          "local_wss_live_poll": "Local WSS live stream cadence (seconds, 0 = poll only)",
+          "enable_local_dev_control": "Enable developer-mode WSS control (opt-in — requires development RootFS, NOT stock firmware)",
           "burr_health_threshold": "Burr health warning threshold (%)",
           "enable_gbs": "Enable Local Grind-by-Sync ('Xenia' M2M) Server",
           "gbs_port": "Local GbS HTTP Port",
@@ -140,6 +152,18 @@
       "grind_setting_live": { "name": "Grind setting (live WSS)" },
       "live_scale_weight": { "name": "Live scale weight" },
       "live_grinder_state": { "name": "Grinder state (live WSS)" },
+      "portafilter_weight": { "name": "Portafilter start weight" },
+      "portafilter_final_weight": { "name": "Portafilter final weight" },
+      "local_gbs_state": { "name": "Local GbS state" },
+      "grind_failure": { "name": "Last grind failure" },
+      "overshoot_weight": { "name": "GbW overshoot compensation" },
+      "gbs_predicted_grind_size": { "name": "GbS predicted grind setting" },
+      "agsa_status": { "name": "AGSA motor status" },
+      "fan1_rpm": { "name": "Cooling fan 1 speed" },
+      "fan2_rpm": { "name": "Cooling fan 2 speed" },
+      "wifi_rssi": { "name": "Wi-Fi signal strength" },
+      "wifi_mode": { "name": "Wi-Fi mode" },
+      "fw_update_state": { "name": "Local firmware update state" },
       "dose_weight": { "name": "Dose weight" },
       "dose_deviation": { "name": "Dose deviation" },
       "grind_setting_deviation": { "name": "Grind setting deviation" },
@@ -151,20 +175,26 @@
       "shot_quality": { "name": "Shot quality" },
       "shot_quality_brew_time": { "name": "Shot quality (brew time)" },
       "shot_quality_grind_weight": { "name": "Shot quality (dose)" },
+      "shot_quality_grind_time": { "name": "Shot quality (grind time)" },
       "dose_target": { "name": "Dose target" },
       "grind_setting_target": { "name": "Grind setting target" },
       "brew_time_target": { "name": "Brew time target" },
+      "brew_weight_target": { "name": "Brew weight target" },
       "grind_time_target": { "name": "Grind time target" },
       "recipe_mode": { "name": "Recipe mode" },
       "recipe_index": { "name": "Recipe slot" },
+      "local_recipes_count": { "name": "Local active recipes" },
       "cloud_recipes_count": { "name": "Cloud recipes" },
       "disc_health": { "name": "Burr health" },
       "disc_usage_time": { "name": "Burr usage time" },
       "motor_temperature": { "name": "Motor temperature" },
       "motor_on_time": { "name": "Motor runtime" },
+      "last_loadcell_calibration": { "name": "Last load-cell calibration" },
       "grinds_today": { "name": "Grinds today" },
       "coffee_ground_today": { "name": "Coffee ground today" },
       "total_grinds": { "name": "Total grinds" },
+      "successful_grinds": { "name": "Successful grinds" },
+      "total_coffee_ground": { "name": "Total coffee ground" },
       "total_shots": { "name": "Total shots" },
       "shots_on_target": { "name": "Shots on target" },
       "active_errors": { "name": "Active errors" },
@@ -192,7 +222,7 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "grind_completed": "Grind completed (Cloud)",
+              "grind_completed": "Grind completed",
               "gbs_grind": "GbS grind received",
               "gbs_brew_started": "GbS brew started",
               "gbs_shot_reported": "GbS shot reported"
@@ -207,6 +237,12 @@
       "gbs_shot_running": { "name": "GbS shot running" },
       "machine_ready_for_gbs": { "name": "Machine ready for GbS" },
       "local_wss_connected": { "name": "Local WSS connected" },
+      "local_wss_stream_active": { "name": "Local WSS live stream active" },
+      "hardware_fault": { "name": "Hardware fault" },
+      "esp_alive": { "name": "ESP co-processor alive" },
+      "esp_update_required": { "name": "ESP update required" },
+      "overheat_warning": { "name": "Overheat warning" },
+      "portafilter_detection_enabled": { "name": "Portafilter detection enabled" },
       "standby_active": { "name": "Standby active" },
       "has_active_error": { "name": "Active error" },
       "burr_replacement_due": { "name": "Burr replacement due" },
@@ -221,16 +257,24 @@
       "force_refresh": { "name": "Force refresh" },
       "gbs_arm_shot": { "name": "GbS arm shot" },
       "gbs_abort_shot": { "name": "GbS abort shot" },
-      "mark_notifications_read": { "name": "Mark notifications read" }
+      "mark_notifications_read": { "name": "Mark notifications read" },
+      "reboot": { "name": "Reboot grinder" },
+      "reset_esp": { "name": "Reset ESP Wi-Fi co-processor" },
+      "dev_stop_agsa": { "name": "Stop burr motor (Dev)" },
+      "dev_tare_scale": { "name": "Tare scale (Dev)" }
     },
     "number": {
       "burr_health_threshold": { "name": "Burr health warning threshold" },
       "gbs_finishing_hold": { "name": "GbS finishing hold" },
       "gbs_shot_window": { "name": "GbS shot window" },
-      "gbs_machine_temp": { "name": "GbS reported temperature" }
+      "gbs_machine_temp": { "name": "GbS reported temperature" },
+      "gbs_machine_target_temp": { "name": "GbS target temperature" },
+      "dev_target_burr_distance": { "name": "Target burr distance (Dev)" }
     },
     "select": {
-      "cloud_recipe": { "name": "Selected Cloud recipe" }
+      "cloud_recipe": { "name": "Selected Cloud recipe" },
+      "local_recipe": { "name": "Local grinder recipe" },
+      "gbs_machine_status": { "name": "GbS emulated machine status" }
     },
     "update": {
       "firmware": { "name": "Firmware" }

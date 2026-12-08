@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -21,14 +22,23 @@ from .entity import MahlkoenigE64WsEntity
 PARALLEL_UPDATES = 0
 
 
+def _wss_driver_data(data: E64WsCoordinatorData) -> dict[str, Any]:
+    raw = data.local_wss.driver_state
+    if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+        return raw["data"]
+    return {}
+
+
 @dataclass(frozen=True, kw_only=True)
 class E64WsBinarySensorDescription(BinarySensorEntityDescription):
     """Binary sensor description for Mahlkönig E64 WS."""
 
     value_fn: Callable[[MahlkoenigE64WsCoordinator, E64WsCoordinatorData], bool | None]
+    attrs_fn: Callable[[E64WsCoordinatorData], dict[str, Any] | None] | None = None
     requires_cloud: bool = False
     requires_gbs: bool = False
     requires_local_wss: bool = False
+    requires_cloud_or_local_wss: bool = False
 
 
 BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
@@ -70,6 +80,93 @@ BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
         value_fn=lambda _c, d: d.local_wss.connected,
     ),
     E64WsBinarySensorDescription(
+        key="local_wss_stream_active",
+        translation_key="local_wss_stream_active",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: d.local_wss.stream_active,
+    ),
+    E64WsBinarySensorDescription(
+        key="hardware_fault",
+        translation_key="hardware_fault",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: bool(d.hardware_faults) if d.local_wss.connected else None,
+        attrs_fn=lambda d: (
+            {
+                "faults": d.hardware_faults,
+                "dd_sensor_failed": _wss_driver_data(d).get("ddSensorFailed"),
+                "ntc1_failed": _wss_driver_data(d).get("ntc1Failed"),
+                "fan1_failed": _wss_driver_data(d).get("fan1Failed"),
+                "fan2_failed": _wss_driver_data(d).get("fan2Failed"),
+                "esp_uart_failed": _wss_driver_data(d).get("espUartFailed"),
+                "esp_fuse_failed": _wss_driver_data(d).get("espFuseFailed"),
+                "shift_compensation_failed": _wss_driver_data(d).get("shiftCompensationFailed"),
+            }
+            if d.local_wss.connected
+            else None
+        ),
+    ),
+    E64WsBinarySensorDescription(
+        key="esp_alive",
+        translation_key="esp_alive",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: (
+            bool(_wss_driver_data(d)["espAlive"])
+            if d.local_wss.connected and "espAlive" in _wss_driver_data(d)
+            else None
+        ),
+    ),
+    E64WsBinarySensorDescription(
+        key="esp_update_required",
+        translation_key="esp_update_required",
+        device_class=BinarySensorDeviceClass.UPDATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: (
+            bool(_wss_driver_data(d)["espUpdateRequired"])
+            if d.local_wss.connected and "espUpdateRequired" in _wss_driver_data(d)
+            else None
+        ),
+    ),
+    E64WsBinarySensorDescription(
+        key="overheat_warning",
+        translation_key="overheat_warning",
+        device_class=BinarySensorDeviceClass.HEAT,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: (
+            bool(
+                _wss_driver_data(d).get("overheatNtc1") is True
+                or (
+                    _wss_driver_data(d).get("overheatNtc2") is True
+                    and _wss_driver_data(d).get("ntc2Failed") is not True
+                )
+            )
+            if d.local_wss.connected and _wss_driver_data(d)
+            else None
+        ),
+    ),
+    E64WsBinarySensorDescription(
+        key="portafilter_detection_enabled",
+        translation_key="portafilter_detection_enabled",
+        icon="mdi:coffee-maker-outline",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        requires_local_wss=True,
+        value_fn=lambda _c, d: (
+            d.local_db.portafilter_detection_enabled if d.local_db is not None else None
+        ),
+        attrs_fn=lambda d: (
+            {"portafilters": d.local_db.portafilters}
+            if d.local_db is not None
+            else None
+        ),
+    ),
+    E64WsBinarySensorDescription(
         key="standby_active",
         translation_key="standby_active",
         icon="mdi:power-sleep",
@@ -84,18 +181,23 @@ BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
         key="has_active_error",
         translation_key="has_active_error",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        requires_cloud=True,
+        requires_cloud_or_local_wss=True,
         value_fn=lambda _c, d: d.active_error_count > 0,
     ),
     E64WsBinarySensorDescription(
         key="burr_replacement_due",
         translation_key="burr_replacement_due",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        requires_cloud=True,
+        requires_cloud_or_local_wss=True,
         value_fn=lambda c, d: (
-            0 < int(d.device_status["discHealth"]) <= c.burr_health_threshold
+            (0 < float(d.device_status["discHealth"]) <= c.burr_health_threshold)
             if isinstance(d.device_status.get("discHealth"), (int, float))
-            else False
+            and float(d.device_status["discHealth"]) > 0
+            else (
+                (0 < float(d.local_db.disc_health_pct) <= c.burr_health_threshold)
+                if d.local_db is not None and d.local_db.disc_health_pct is not None
+                else False
+            )
         ),
     ),
     E64WsBinarySensorDescription(
@@ -103,7 +205,7 @@ BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
         translation_key="last_grind_successful",
         icon="mdi:check-circle-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
-        requires_cloud=True,
+        requires_cloud_or_local_wss=True,
         value_fn=lambda _c, d: d.latest_grind.successful if d.latest_grind else None,
     ),
 )
@@ -123,6 +225,10 @@ async def async_setup_entry(
         if desc.requires_gbs and not coordinator.gbs_enabled:
             continue
         if desc.requires_local_wss and not coordinator.local_wss_enabled:
+            continue
+        if desc.requires_cloud_or_local_wss and not (
+            coordinator.cloud_enabled or coordinator.local_wss_enabled
+        ):
             continue
         entities.append(MahlkoenigE64WsBinarySensor(coordinator, desc))
     async_add_entities(entities)
@@ -146,3 +252,9 @@ class MahlkoenigE64WsBinarySensor(MahlkoenigE64WsEntity, BinarySensorEntity):
         if not self.coordinator.data:
             return None
         return self.entity_description.value_fn(self.coordinator, self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if not self.coordinator.data or not self.entity_description.attrs_fn:
+            return None
+        return self.entity_description.attrs_fn(self.coordinator.data)

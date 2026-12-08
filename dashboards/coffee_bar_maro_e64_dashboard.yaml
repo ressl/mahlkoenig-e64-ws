@@ -162,10 +162,10 @@ views:
             color: orange
 
           - type: heading
-            heading: Mahlkönig Sync Rezepte
+            heading: Rezepte & Slots (Lokal & Cloud)
             icon: mdi:book-open-variant
           - type: custom:mahlkoenig-e64-ws-recipes-card
-            title: Cloud-Rezepte & Slots
+            title: Rezepte & Slots
             grid_options:
               columns: full
 
@@ -275,6 +275,10 @@ views:
                 name: GbS Mühle verbunden
               - entity: binary_sensor.mahlkonig_e64_ws_local_wss_connected
                 name: Lokales WSS verbunden
+              - entity: binary_sensor.mahlkonig_e64_ws_hardware_fault
+                name: Hardware-Fehler
+              - entity: sensor.mahlkonig_e64_ws_wi_fi_signal_strength
+                name: WLAN-Signalstärke
               - entity: sensor.mahlkonig_e64_ws_burr_health
                 name: Mahlscheiben-Zustand
               - entity: number.mahlkonig_e64_ws_gbs_finishing_hold

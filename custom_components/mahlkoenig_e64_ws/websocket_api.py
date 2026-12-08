@@ -38,6 +38,26 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     domain_data["ws_registered"] = True
 
 
+def _best_motor_temp(coord: MahlkoenigE64WsCoordinator) -> float | None:
+    d = coord.data
+    if d is None:
+        return None
+    raw = d.local_wss.driver_state
+    dd = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else {}
+    ntc1 = dd.get("ntc1TempDegC")
+    if (
+        d.local_wss.connected
+        and isinstance(ntc1, (int, float))
+        and not isinstance(ntc1, bool)
+        and -20.0 < float(ntc1) < 150.0
+    ):
+        return round(float(ntc1), 1)
+    ct = d.device_status.get("motorTemperature")
+    if isinstance(ct, (int, float)) and not isinstance(ct, bool):
+        return float(ct)
+    return None
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/get_overview",
@@ -50,7 +70,7 @@ def ws_get_overview(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return unified overview across Sync Cloud, Local GbS, and Local WSS."""
+    """Return unified overview across Sync Cloud, Local GbS, and Local HTTPS/WSS."""
     coord = _get_coordinator(hass, msg.get("entry_id"))
     if coord is None or coord.data is None:
         connection.send_error(msg["id"], "not_found", "No Mahlkönig E64 WS instance found")
@@ -58,6 +78,25 @@ def ws_get_overview(
 
     d = coord.data
     g = d.latest_grind
+    raw_ws = d.local_wss.driver_state
+    dd = (
+        raw_ws.get("data")
+        if isinstance(raw_ws, dict) and isinstance(raw_ws.get("data"), dict)
+        else {}
+    )
+    ldb = d.local_db
+
+    total_grinds = ldb.total_grinds if ldb is not None else d.quick_stats.get("totalGrinds")
+    total_coffee_kg = (
+        round(ldb.total_coffee_ground_g / 1000.0, 3) if ldb is not None else None
+    )
+    total_grind_hours = (
+        round(ldb.total_grind_time_s / 3600.0, 2) if ldb is not None else None
+    )
+    scale_raw = dd.get("grindCurrentWeightGr")
+    pf_raw = dd.get("grindStartWeightGr")
+    ov_raw = dd.get("overshootWeightGr")
+
     connection.send_result(
         msg["id"],
         {
@@ -74,9 +113,44 @@ def ws_get_overview(
                 "gbs_connected": bool(d.gbs.get("connected", False)),
                 "local_wss_enabled": d.local_wss_enabled,
                 "local_wss_connected": d.local_wss.connected,
+                "local_wss_stream_active": d.local_wss.stream_active,
                 "local_wss_live_um": d.local_wss.live_dd_um,
+                "local_db_synced": ldb is not None,
+            },
+            "local_wss": {
+                "grind_state": dd.get("grindState") if d.local_wss.connected else None,
+                "live_scale_weight_g": (
+                    round(float(scale_raw), 1)
+                    if d.local_wss.connected
+                    and isinstance(scale_raw, (int, float))
+                    and not isinstance(scale_raw, bool)
+                    else None
+                ),
+                "portafilter_weight_g": (
+                    round(float(pf_raw), 1)
+                    if d.local_wss.connected
+                    and isinstance(pf_raw, (int, float))
+                    and not isinstance(pf_raw, bool)
+                    and float(pf_raw) > 0
+                    else None
+                ),
+                "overshoot_weight_g": (
+                    round(float(ov_raw), 3)
+                    if d.local_wss.connected
+                    and isinstance(ov_raw, (int, float))
+                    and not isinstance(ov_raw, bool)
+                    else (ldb.overshoot_weight_g if ldb is not None else None)
+                ),
+                "agsa_status": dd.get("agsaStatus") if d.local_wss.connected else None,
+                "local_gbs_state": dd.get("gbsState") if d.local_wss.connected else None,
+                "grind_failure": dd.get("grindFailure") if d.local_wss.connected else None,
+                "gbs_predicted_um": ldb.gbs_predicted_um if ldb is not None else None,
+                "wifi_rssi_dbm": d.local_wss.wifi_rssi_dbm,
+                "rootfs_type": d.rootfs_type,
+                "hardware_faults": d.hardware_faults,
             },
             "latest_grind": {
+                "source": g.source if g else None,
                 "timestamp": g.timestamp.isoformat() if g and g.timestamp else None,
                 "dose_g": g.dose_g if g else None,
                 "dose_target_g": g.dose_target_g if g else None,
@@ -88,6 +162,7 @@ def ws_get_overview(
                 ),
                 "grind_setting_target_um": g.grind_setting_target_um if g else None,
                 "grind_time_s": g.grind_time_s if g else None,
+                "brew_weight_target_g": g.brew_weight_target_g if g else None,
                 "yield_g": g.yield_g if g else None,
                 "shot_time_s": g.shot_time_s if g else None,
                 "brew_ratio": g.brew_ratio if g else None,
@@ -96,22 +171,55 @@ def ws_get_overview(
                 "recipe_index": g.recipe_index if g else None,
             },
             "health": {
-                "disc_health": d.device_status.get("discHealth"),
+                "disc_health": (
+                    d.device_status.get("discHealth")
+                    if isinstance(d.device_status.get("discHealth"), (int, float))
+                    and float(d.device_status["discHealth"]) > 0
+                    else (
+                        ldb.disc_health_pct
+                        if ldb is not None and ldb.disc_health_pct is not None
+                        else d.device_status.get("discHealth")
+                    )
+                ),
+                "disc_health_source": (
+                    "sync_cloud"
+                    if isinstance(d.device_status.get("discHealth"), (int, float))
+                    and float(d.device_status["discHealth"]) > 0
+                    else ("local_db_estimate" if ldb is not None else "sync_cloud")
+                ),
                 "disc_usage_hours": (
                     round(d.device_status["discUsageTime"] / 3600.0, 1)
                     if isinstance(d.device_status.get("discUsageTime"), (int, float))
-                    else None
+                    and float(d.device_status["discUsageTime"]) > 0
+                    else (
+                        round(ldb.disc_usage_s / 3600.0, 2)
+                        if ldb is not None and ldb.disc_usage_s > 0
+                        else (
+                            round(d.device_status["discUsageTime"] / 3600.0, 1)
+                            if isinstance(d.device_status.get("discUsageTime"), (int, float))
+                            else None
+                        )
+                    )
                 ),
-                "motor_temperature": d.device_status.get("motorTemperature"),
+                "motor_temperature": _best_motor_temp(coord),
                 "standby_active": d.device_status.get("standbyActive"),
                 "active_errors": d.active_error_count,
                 "last_error": d.last_error_text,
+                "hardware_faults": d.hardware_faults,
+                "last_gbw_calibration_date": (
+                    ldb.last_gbw_calibration_date
+                    if ldb and ldb.last_gbw_calibration_date
+                    else d.device_settings.get("Gbw.LastGbwCalibrationDate")
+                ),
                 "burr_warning_threshold": coord.burr_health_threshold,
             },
             "stats": {
                 "grinds_today": d.grinds_today,
                 "coffee_ground_today_g": d.coffee_ground_today_g,
-                "total_grinds": d.quick_stats.get("totalGrinds"),
+                "total_grinds": total_grinds,
+                "successful_grinds": ldb.successful_grinds if ldb is not None else None,
+                "total_coffee_ground_kg": total_coffee_kg,
+                "total_grind_hours": total_grind_hours,
                 "total_shots": d.quick_stats.get("totalShots"),
                 "shots_on_target": d.quick_stats.get("shotsOnTarget"),
             },
@@ -135,7 +243,7 @@ def ws_get_grind_history(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return recent normalized grinds + paired Sync Scale brews for charts and tables."""
+    """Return recent normalized grinds (Local SQLite DB + Sync Cloud) for charts and tables."""
     coord = _get_coordinator(hass, msg.get("entry_id"))
     if coord is None or coord.data is None:
         connection.send_error(msg["id"], "not_found", "No Mahlkönig E64 WS instance found")
@@ -145,42 +253,105 @@ def ws_get_grind_history(
     d = coord.data
 
     brew_by_uuid: dict[str, dict[str, Any]] = {}
+    cloud_ts_by_uuid: dict[str, str] = {}
+    for gitem in d.recent_grinds:
+        uid = str(gitem.get("eventUuid") or "")
+        ts = gitem.get("cloudDate") or gitem.get("deviceDate")
+        if uid and isinstance(ts, str) and ts.strip():
+            cloud_ts_by_uuid[uid] = ts
     for sh in d.shot_history:
         g = sh.get("grind") if isinstance(sh.get("grind"), dict) else None
         b = sh.get("brew") if isinstance(sh.get("brew"), dict) else None
-        if g and b and g.get("eventUuid"):
-            brew_by_uuid[str(g["eventUuid"])] = b
+        if g and g.get("eventUuid"):
+            uid = str(g["eventUuid"])
+            if b:
+                brew_by_uuid[uid] = b
+            ts = g.get("cloudDate") or g.get("deviceDate")
+            if isinstance(ts, str) and ts.strip() and uid not in cloud_ts_by_uuid:
+                cloud_ts_by_uuid[uid] = ts
 
     records: list[dict[str, Any]] = []
-    source_grinds = d.recent_grinds or [
-        sh["grind"] for sh in d.shot_history if isinstance(sh.get("grind"), dict)
-    ]
-    for raw_grind in source_grinds[:limit]:
-        uuid = str(raw_grind.get("eventUuid") or "")
-        summary = summarize_grind_record(raw_grind, brew_by_uuid.get(uuid))
-        if summary is None:
-            continue
-        records.append(
-            {
-                "event_uuid": summary.event_uuid,
-                "timestamp": summary.timestamp.isoformat() if summary.timestamp else None,
-                "dose_g": summary.dose_g,
-                "dose_target_g": summary.dose_target_g,
-                "dose_deviation_g": summary.dose_deviation_g,
-                "grind_setting_um": summary.grind_setting_um,
-                "grind_setting_target_um": summary.grind_setting_target_um,
-                "grind_time_s": summary.grind_time_s,
-                "recipe_index": summary.recipe_index,
-                "recipe_mode": summary.recipe_mode,
-                "yield_g": summary.yield_g,
-                "shot_time_s": summary.shot_time_s,
-                "brew_ratio": summary.brew_ratio,
-                "shot_quality": summary.shot_quality_overall,
-                "successful": summary.successful,
-            }
-        )
+    source = "sync_cloud"
 
-    connection.send_result(msg["id"], {"items": records})
+    if d.local_db is not None and d.local_db.recent_grinds:
+        source = "local_db+cloud" if d.cloud_connected else "local_db"
+        for rec in d.local_db.recent_grinds[:limit]:
+            uid = str(rec.get("event_uuid") or "")
+            brew = brew_by_uuid.get(uid)
+            brew_payload = (brew or {}).get("payload") if isinstance(brew, dict) else {}
+            if not isinstance(brew_payload, dict):
+                brew_payload = {}
+            sq = (brew or {}).get("shotQuality") if isinstance(brew, dict) else {}
+            if not isinstance(sq, dict):
+                sq = {}
+            yield_g = rec.get("yield_g")
+            if yield_g is None:
+                yield_g = mg_to_g(brew_payload.get("mass"), 1)
+            shot_time_s = rec.get("shot_time_s")
+            if shot_time_s is None:
+                shot_time_s = ms_to_s(brew_payload.get("duration"), 1)
+            dose_g = rec.get("dose_g")
+            brew_ratio = rec.get("brew_ratio")
+            if (
+                brew_ratio is None
+                and isinstance(yield_g, (int, float))
+                and isinstance(dose_g, (int, float))
+                and dose_g > 0
+            ):
+                brew_ratio = round(float(yield_g) / float(dose_g), 2)
+
+            records.append(
+                {
+                    "grind_id": rec.get("grind_id"),
+                    "event_uuid": uid or None,
+                    "timestamp": rec.get("timestamp") or cloud_ts_by_uuid.get(uid),
+                    "dose_g": dose_g,
+                    "dose_target_g": rec.get("dose_target_g"),
+                    "dose_deviation_g": rec.get("dose_deviation_g"),
+                    "grind_setting_um": rec.get("grind_setting_um"),
+                    "grind_setting_target_um": rec.get("grind_setting_target_um"),
+                    "grind_time_s": rec.get("grind_time_s"),
+                    "recipe_index": rec.get("recipe_index"),
+                    "recipe_mode": rec.get("recipe_mode"),
+                    "trigger_mode": rec.get("trigger_mode"),
+                    "yield_g": yield_g,
+                    "shot_time_s": shot_time_s,
+                    "brew_ratio": brew_ratio,
+                    "shot_quality": sq.get("overall"),
+                    "successful": rec.get("successful"),
+                }
+            )
+    else:
+        source_grinds = d.recent_grinds or [
+            sh["grind"] for sh in d.shot_history if isinstance(sh.get("grind"), dict)
+        ]
+        for raw_grind in source_grinds[:limit]:
+            uid = str(raw_grind.get("eventUuid") or "")
+            summary = summarize_grind_record(raw_grind, brew_by_uuid.get(uid))
+            if summary is None:
+                continue
+            records.append(
+                {
+                    "event_uuid": summary.event_uuid,
+                    "timestamp": summary.timestamp.isoformat() if summary.timestamp else None,
+                    "dose_g": summary.dose_g,
+                    "dose_target_g": summary.dose_target_g,
+                    "dose_deviation_g": summary.dose_deviation_g,
+                    "grind_setting_um": summary.grind_setting_um,
+                    "grind_setting_target_um": summary.grind_setting_target_um,
+                    "grind_time_s": summary.grind_time_s,
+                    "recipe_index": summary.recipe_index,
+                    "recipe_mode": summary.recipe_mode,
+                    "trigger_mode": summary.trigger_mode,
+                    "yield_g": summary.yield_g,
+                    "shot_time_s": summary.shot_time_s,
+                    "brew_ratio": summary.brew_ratio,
+                    "shot_quality": summary.shot_quality_overall,
+                    "successful": summary.successful,
+                }
+            )
+
+    connection.send_result(msg["id"], {"source": source, "items": records})
 
 
 @websocket_api.websocket_command(
@@ -195,7 +366,7 @@ def ws_get_recipes(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return Cloud Recipes and current E64 WS slot assignments."""
+    """Return Cloud Recipes, Local On-Grinder Recipes, Portafilters, and slot assignments."""
     coord = _get_coordinator(hass, msg.get("entry_id"))
     if coord is None or coord.data is None:
         connection.send_error(msg["id"], "not_found", "No Mahlkönig E64 WS instance found")
@@ -234,12 +405,16 @@ def ws_get_recipes(
         }
         for s in d.recipe_slots
     ]
+    ldb = d.local_db
     connection.send_result(
         msg["id"],
         {
             "recipes": recipes,
             "slots": slots,
             "threshold": d.recipe_threshold,
+            "local_recipes": ldb.recipes if ldb is not None else [],
+            "selected_local_slot": ldb.selected_recipe_index if ldb is not None else None,
+            "portafilters": ldb.portafilters if ldb is not None else [],
         },
     )
 

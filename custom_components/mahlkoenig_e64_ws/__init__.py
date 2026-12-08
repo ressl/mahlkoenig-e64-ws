@@ -24,6 +24,7 @@ from .const import (
     CONF_COMPANY_ID,
     CONF_DEVICE_ID,
     CONF_ENABLE_CLOUD,
+    CONF_ENABLE_LOCAL_DEV_CONTROL,
     CONF_ENABLE_LOCAL_WSS,
     CONF_LOCAL_CERTIFICATE,
     CONF_LOCAL_HOST,
@@ -235,6 +236,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
             wss_port=int(entry.data.get(CONF_LOCAL_WSS_PORT, LOCAL_WSS_DEFAULT_PORT)),
             verify_ssl=verify_local_ssl,
             ssl_context=ssl_context,
+            dev_control_enabled=bool(
+                entry.options.get(CONF_ENABLE_LOCAL_DEV_CONTROL, False)
+            ),
         )
     else:
         _clear_local_wss_issues(hass, entry)
@@ -270,7 +274,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
             async_track_time_interval(hass, _async_daily_cert_check, timedelta(hours=24))
         )
 
-    if coordinator.cloud_enabled:
+    if coordinator.cloud_enabled or coordinator.local_wss_enabled:
 
         @callback
         def _async_midnight_rollover(_now: datetime) -> None:

@@ -180,8 +180,8 @@ async def test_legacy_unpinned_creates_fixable_repair_and_inline_tofu_pins_safel
     assert issue.is_fixable is True
     assert hass.states.get("binary_sensor.kitchen_e64_ws_local_wss_connected").state == "off"
 
-    # WSS-only entry should NOT create grind_event entity (L4)
-    assert hass.states.get("event.kitchen_e64_ws_grind_event") is None
+    # WSS-only entry now ALSO creates grind_event entity (local WSS + SQLite DB emits grind_completed!)
+    assert hass.states.get("event.kitchen_e64_ws_grind_event") is not None
 
     flow_mgr = hass.data[REPAIRS_DOMAIN]["flow_manager"]
 
@@ -491,6 +491,7 @@ async def test_no_reload_on_data_update_timers_events_gbs_repair_and_maro_synerg
         patch("custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_cloud_recipes", new=AsyncMock(return_value=[])),
         patch("custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_device_recipe_slots", new=AsyncMock(return_value=[])),
         patch("custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_recipe_threshold", new=AsyncMock(return_value=None)),
+        patch("custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_device_settings", new=AsyncMock(return_value=None)),
         patch("custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_firmware_releases", new=AsyncMock(return_value=[])),
         patch("custom_components.mahlkoenig_e64_ws.E64WsLocalWssClient", return_value=mock_wss),
         patch("custom_components.mahlkoenig_e64_ws.gbs_server.LocalGbsHttpServer.async_start", new=AsyncMock(return_value=False)),
@@ -562,10 +563,10 @@ async def test_no_reload_on_data_update_timers_events_gbs_repair_and_maro_synerg
 
 
 def test_all_blueprints_validate_and_render_templates(hass: HomeAssistant) -> None:
-    """Validate both blueprints against HA AUTOMATION_BLUEPRINT_SCHEMA and Jinja templates."""
+    """Validate all 3 blueprints against HA AUTOMATION_BLUEPRINT_SCHEMA and Jinja templates."""
     bp_dir = Path("blueprints/automation/mahlkoenig_e64_ws")
     yamls = sorted(bp_dir.glob("*.yaml"))
-    assert len(yamls) == 2
+    assert len(yamls) == 3
 
     for bp_path in yamls:
         raw = load_yaml(str(bp_path))
@@ -592,7 +593,6 @@ def test_all_blueprints_validate_and_render_templates(hass: HomeAssistant) -> No
             )
             inputs.validate()
             resolved = inputs.async_substitute()
-            # Ensure NO raw `!input` leaked into Jinja templates and every template parses cleanly!
             for cond in resolved["conditions"]:
                 tpl_str = cond["value_template"]
                 assert "!input" not in tpl_str
@@ -600,6 +600,32 @@ def test_all_blueprints_validate_and_render_templates(hass: HomeAssistant) -> No
             choose_cond = resolved["actions"][1]["choose"][0]["conditions"][0]["value_template"]
             assert "!input" not in choose_cond
             template_helper.Template(choose_cond, hass).ensure_valid()
+        elif bp_path.name == "generic_scale_or_machine_gbs_sync.yaml":
+            inputs = BlueprintInputs(
+                bp,
+                {
+                    "use_blueprint": {
+                        "path": "mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml",
+                        "input": {
+                            "brew_active_sensor": "binary_sensor.espresso_brewing",
+                            "shot_duration_sensor": "sensor.scale_shot_time",
+                            "yield_weight_sensor": "sensor.scale_weight",
+                            "only_when_gbs_running": True,
+                            "gbs_shot_running_sensor": "binary_sensor.e64_gbs_shot_running",
+                            "settle_delay_seconds": 2,
+                        },
+                    }
+                },
+            )
+            inputs.validate()
+            resolved = inputs.async_substitute()
+            for cond in resolved["conditions"]:
+                tpl_str = cond["value_template"]
+                assert "!input" not in tpl_str
+                template_helper.Template(tpl_str, hass).ensure_valid()
+            action_cond = resolved["actions"][1]["value_template"]
+            assert "!input" not in action_cond
+            template_helper.Template(action_cond, hass).ensure_valid()
 
 
 # ---------------------------------------------------------------------------

@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import base64
 import logging
+from pathlib import Path
 from typing import Any
 
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 import voluptuous as vol
 
-from .const import DOMAIN, LOCAL_READ_ONLY_COMMANDS
+from .const import (
+    DEV_BURR_MAX_UM,
+    DEV_BURR_MIN_UM,
+    DOMAIN,
+    LOCAL_DEV_GRINDER_ACTIONS,
+    LOCAL_DEV_READ_COMMANDS,
+    LOCAL_READ_ONLY_COMMANDS,
+)
 from .coordinator import MahlkoenigE64WsCoordinator
 from .gbs_server import MachineStatus
+from .local_db import LocalDatabaseError, parse_local_database_bytes, parse_machine_logs_zip
 from .local_wss import LocalWssError
 from .sync_api import MahlkoenigApiError
 
@@ -28,6 +38,12 @@ SERVICE_ASSIGN_RECIPE_SLOT = "assign_recipe_slot"
 SERVICE_UPDATE_RECIPE_THRESHOLDS = "update_recipe_thresholds"
 SERVICE_MARK_NOTIFICATIONS_READ = "mark_notifications_read"
 SERVICE_QUERY_LOCAL_WSS = "query_local_wss"
+SERVICE_GET_LOCAL_DATABASE_SUMMARY = "get_local_database_summary"
+SERVICE_GET_LOCAL_MACHINE_LOGS = "get_local_machine_logs"
+SERVICE_REBOOT = "reboot"
+SERVICE_RESET_ESP = "reset_esp"
+SERVICE_UPLOAD_SPLASH_SCREEN = "upload_splash_screen"
+SERVICE_SEND_DEV_WSS_ACTION = "send_dev_wss_action"
 
 ALL_SERVICES = (
     SERVICE_FORCE_REFRESH,
@@ -41,6 +57,12 @@ ALL_SERVICES = (
     SERVICE_UPDATE_RECIPE_THRESHOLDS,
     SERVICE_MARK_NOTIFICATIONS_READ,
     SERVICE_QUERY_LOCAL_WSS,
+    SERVICE_GET_LOCAL_DATABASE_SUMMARY,
+    SERVICE_GET_LOCAL_MACHINE_LOGS,
+    SERVICE_REBOOT,
+    SERVICE_RESET_ESP,
+    SERVICE_UPLOAD_SPLASH_SCREEN,
+    SERVICE_SEND_DEV_WSS_ACTION,
 )
 
 _MACHINE_STATUS_MAP: dict[str, MachineStatus] = {
@@ -152,6 +174,8 @@ def async_register_services(hass: HomeAssistant) -> None:
                 float(call.data["bg_set_temp"]) if "bg_set_temp" in call.data else None
             )
             coord.gbs_machine.set_machine_temp(sens, target)
+        if "flowrate_ml_s" in call.data:
+            coord.gbs_machine.set_flowrate(float(call.data["flowrate_ml_s"]))
         coord._sync_gbs_into_data()
 
     async def handle_create_cloud_recipe(call: ServiceCall) -> ServiceResponse:
@@ -254,6 +278,134 @@ def async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(f"Local WSS query failed: {err}") from err
         return {"command": command, "response": result}
 
+    async def handle_get_local_database_summary(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
+        refresh = bool(call.data.get("refresh", True))
+        limit = int(call.data.get("limit", 20))
+        snap = coord.data.local_db if coord.data else None
+        if refresh or snap is None:
+            try:
+                raw_db = await coord.local_wss.async_download_database()
+                snap = await hass.async_add_executor_job(
+                    parse_local_database_bytes, raw_db
+                )
+            except (LocalWssError, LocalDatabaseError) as err:
+                raise HomeAssistantError(f"Could not read local E64 WS database: {err}") from err
+            if coord.data is not None:
+                coord.data.local_db = snap
+                coord.data.local_wss.local_db = snap
+                coord._fuse_unified_telemetry(coord.data)
+                coord.async_update_listeners()
+        return {
+            "totals": {
+                "total_grinds": snap.total_grinds,
+                "successful_grinds": snap.successful_grinds,
+                "total_coffee_ground_g": snap.total_coffee_ground_g,
+                "total_grind_time_s": snap.total_grind_time_s,
+                "grinds_today": snap.grinds_today,
+                "coffee_ground_today_g": snap.coffee_ground_today_g,
+            },
+            "selected_recipe_index": snap.selected_recipe_index,
+            "gbs_predicted_um": snap.gbs_predicted_um,
+            "last_gbw_calibration_date": snap.last_gbw_calibration_date,
+            "overshoot_weight_g": snap.overshoot_weight_g,
+            "portafilter_detection_enabled": snap.portafilter_detection_enabled,
+            "agsa_upon_recipe_change": snap.agsa_upon_recipe_change,
+            "m2m_active_machine": snap.m2m_active_machine,
+            "recipes": snap.recipes,
+            "portafilters": snap.portafilters,
+            "active_alerts": snap.active_alerts,
+            "recent_alerts": snap.alerts[:limit],
+            "recent_grinds": snap.recent_grinds[:limit],
+            "service_events": snap.service_events[:limit],
+            "safe_settings": snap.safe_settings,
+        }
+
+    async def handle_get_local_machine_logs(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
+        limit = int(call.data.get("limit", 50))
+        try:
+            raw_zip = await coord.local_wss.async_download_machine_logs()
+            parsed = await hass.async_add_executor_job(
+                lambda: parse_machine_logs_zip(raw_zip, limit=limit)
+            )
+        except (LocalWssError, LocalDatabaseError) as err:
+            raise HomeAssistantError(f"Could not download local machine logs: {err}") from err
+        return parsed
+
+    async def handle_reboot(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
+        try:
+            res = await coord.local_wss.async_reboot()
+        except LocalWssError as err:
+            raise HomeAssistantError(f"Could not reboot E64 WS: {err}") from err
+        return {"result": res}
+
+    async def handle_reset_esp(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
+        try:
+            res = await coord.local_wss.async_reset_esp()
+        except LocalWssError as err:
+            raise HomeAssistantError(f"Could not reset E64 WS ESP co-processor: {err}") from err
+        return {"response": res}
+
+    async def handle_upload_splash_screen(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
+        file_path = call.data.get("file_path")
+        image_b64 = call.data.get("image_base64")
+        filename = str(call.data.get("filename") or "splash.png")
+        if file_path:
+            raw_path = str(file_path).strip()
+            if not hass.config.is_allowed_path(raw_path):
+                raise HomeAssistantError(
+                    f"Path '{raw_path}' is not in Home Assistant allowlist_external_dirs"
+                )
+            p = Path(raw_path)
+            filename = p.name
+            try:
+                image_bytes = await hass.async_add_executor_job(p.read_bytes)
+            except OSError as err:
+                raise HomeAssistantError(f"Could not read splash screen file: {err}") from err
+        elif image_b64:
+            try:
+                image_bytes = base64.b64decode(str(image_b64), validate=True)
+            except ValueError as err:
+                raise HomeAssistantError(f"Invalid image_base64 payload: {err}") from err
+        else:
+            raise HomeAssistantError("Provide either file_path or image_base64")
+
+        try:
+            res = await coord.local_wss.async_upload_splash_screen(
+                image_bytes, filename=filename
+            )
+        except (LocalWssError, ValueError) as err:
+            raise HomeAssistantError(f"Splash screen upload failed: {err}") from err
+        return {"result": res}
+
+    async def handle_send_dev_wss_action(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
+        if not coord.local_wss_enabled or not coord.local_wss:
+            raise HomeAssistantError("Local On-Grinder WSS is not enabled")
+        action_type = str(call.data["action_type"])
+        extra: dict[str, Any] = dict(call.data.get("data") or {})
+        if action_type == "SetAgsaTargetDdValue" and "target_um" in call.data:
+            extra["targetDdValue"] = int(round(float(call.data["target_um"]) * 10))
+        try:
+            res = await coord.local_wss.async_send_dev_grinder_action(action_type, extra)
+        except (LocalWssError, ValueError) as err:
+            raise HomeAssistantError(f"Developer WSS action '{action_type}' failed: {err}") from err
+        return {"action_type": action_type, "response": res}
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_FORCE_REFRESH,
@@ -303,6 +455,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("tank_full"): bool,
                 vol.Optional("bg_sens_temp"): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=130.0)),
                 vol.Optional("bg_set_temp"): vol.All(vol.Coerce(float), vol.Range(min=60.0, max=110.0)),
+                vol.Optional("flowrate_ml_s"): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=50.0)),
             }
         ),
     )
@@ -383,8 +536,81 @@ def async_register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("entry_id"): str,
                 vol.Required("command", default="RequestDriverState"): vol.In(
-                    list(LOCAL_READ_ONLY_COMMANDS)
+                    [*LOCAL_READ_ONLY_COMMANDS, *LOCAL_DEV_READ_COMMANDS]
                 ),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_LOCAL_DATABASE_SUMMARY,
+        handle_get_local_database_summary,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): str,
+                vol.Optional("refresh", default=True): bool,
+                vol.Optional("limit", default=20): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=100)
+                ),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_LOCAL_MACHINE_LOGS,
+        handle_get_local_machine_logs,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): str,
+                vol.Optional("limit", default=50): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=500)
+                ),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REBOOT,
+        handle_reboot,
+        schema=vol.Schema({vol.Optional("entry_id"): str}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RESET_ESP,
+        handle_reset_esp,
+        schema=vol.Schema({vol.Optional("entry_id"): str}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPLOAD_SPLASH_SCREEN,
+        handle_upload_splash_screen,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): str,
+                vol.Optional("file_path"): str,
+                vol.Optional("image_base64"): str,
+                vol.Optional("filename", default="splash.png"): str,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SEND_DEV_WSS_ACTION,
+        handle_send_dev_wss_action,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): str,
+                vol.Required("action_type"): vol.In(list(LOCAL_DEV_GRINDER_ACTIONS)),
+                vol.Optional("target_um"): vol.All(
+                    vol.Coerce(float), vol.Range(min=DEV_BURR_MIN_UM, max=DEV_BURR_MAX_UM)
+                ),
+                vol.Optional("data"): dict,
             }
         ),
         supports_response=SupportsResponse.OPTIONAL,
