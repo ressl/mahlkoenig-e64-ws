@@ -6,7 +6,7 @@
 [![Home Assistant](https://badgen.net/badge/Home%20Assistant/2025.8%2B/18BCF2)](https://www.home-assistant.io/)
 [![Validate](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml/badge.svg)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
 [![License: MIT](https://badgen.net/badge/License/MIT/purple)](LICENSE)
-[![Buy Me a Coffee](https://badgen.net/badge/Buy%20Me%20a%20Coffee/ressl/FF813F)](https://buymeacoffee.com/ressl)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/ressl)
 
 Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency Lovelace Custom Cards with visual `<ha-form>` UI editors**, **Barista Dashboards**, and **Automation Blueprints** for the **Mahlkönig E64 WS** espresso grinder — combining **all three official stock-firmware communication paths** freely in a single unified device, now with **100 % local parity (zero Cloud required)** via persistent LAN WSS + in-memory local SQLite sync + Zeroconf auto-discovery.
 
