@@ -459,3 +459,69 @@ async def test_gbs_brew_start_fast_polls_maro_and_cancels_on_shot(
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_maro_sync_status_and_local_only_warning(
+    hass: HomeAssistant,
+    socket_enabled: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify MARO Auto-Sync detects Hybrid, Cloud, Local-Only, and logs clear Local-Only hint."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="MARO Sync Status E64",
+        unique_id="gbs-maro-status-001",
+        data={
+            CONF_DEVICE_NAME: "MARO Sync Status E64",
+            CONF_ENABLE_CLOUD: False,
+            CONF_ENABLE_GBS: True,
+            CONF_GBS_BIND_HOST: "127.0.0.1",
+            CONF_GBS_PORT: 0,
+            CONF_MARO_AUTO_SYNC: True,
+            CONF_ENABLE_LOCAL_WSS: False,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coord = entry.runtime_data
+    assert coord.get_maro_sync_status() == "maro_not_installed"
+
+    class LocalOnlyMaro:
+        cloud_enabled = False
+        local_enabled = True
+
+    class HybridMaro:
+        cloud_enabled = True
+        local_enabled = True
+
+    class CloudOnlyMaro:
+        cloud_enabled = True
+        local_enabled = False
+
+    # Local-only MARO: reports maro_local_only and emits clear warning on GbS shot start
+    hass.data.setdefault("maro_model_1", {})["coordinators"] = {"m1": LocalOnlyMaro()}
+    assert coord.get_maro_sync_status() == "maro_local_only"
+    with caplog.at_level("WARNING"):
+        coord.arm_gbs_shot()
+    assert "Local-Only mode" in caplog.text
+    assert "Hybrid mode" in caplog.text
+    assert coord.data.gbs["maro_sync_status"] == "maro_local_only"
+
+    # Hybrid MARO
+    hass.data["maro_model_1"]["coordinators"] = {"m1": HybridMaro()}
+    assert coord.get_maro_sync_status() == "ready_hybrid"
+
+    # Cloud-only MARO
+    hass.data["maro_model_1"]["coordinators"] = {"m1": CloudOnlyMaro()}
+    assert coord.get_maro_sync_status() == "ready_cloud"
+
+    # Disabled
+    coord.maro_auto_sync = False
+    assert coord.get_maro_sync_status() == "disabled"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

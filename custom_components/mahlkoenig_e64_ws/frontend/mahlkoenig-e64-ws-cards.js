@@ -1,4 +1,4 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.4)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.5)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
  * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
@@ -11,7 +11,7 @@
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
-  const VERSION = "1.2.4";
+  const VERSION = "1.2.5";
 
   const TRACKED_TRANSLATION_KEYS = new Set([
     "grind_setting",
@@ -701,6 +701,21 @@
       const gbs = o?.gbs || {};
       const phase = gbs.phase || (paths.gbs_enabled ? "idle" : "disabled");
       const maroShot = o?.last_maro_shot;
+      const syncStatus = o?.maro_sync_status || gbs.maro_sync_status || "";
+      const syncHintMap = {
+        ready_hybrid: "Hybrid ready",
+        ready_cloud: "Cloud ready",
+        maro_local_only: "Local-only (needs Hybrid)",
+        maro_not_loaded: "MARO not loaded",
+        maro_not_installed: "Closed-loop GbS",
+        disabled: "Disabled",
+      };
+      const syncHint =
+        syncStatus === "maro_local_only" || syncStatus === "maro_not_loaded"
+          ? syncHintMap[syncStatus]
+          : o?.local_wss?.gbs_predicted_um != null
+            ? `Pred ${fmt(o.local_wss.gbs_predicted_um, 1, " µm")}`
+            : syncHintMap[syncStatus] || "Closed-loop GbS";
       const recent = Array.isArray(gbs.recent_shots) ? gbs.recent_shots.slice(0, 5) : [];
 
       const phaseCls =
@@ -781,6 +796,15 @@
             font-size: 12px;
             color: #ffccd5;
           }
+          .warn-box {
+            margin-top: 10px;
+            padding: 9px 11px;
+            border-radius: 10px;
+            background: rgba(244,162,97,0.14);
+            border: 1px solid rgba(244,162,97,0.42);
+            font-size: 12px;
+            line-height: 1.4;
+          }
           .log { margin-top: 12px; display: flex; flex-direction: column; gap: 5px; }
           .log-row {
             display: flex;
@@ -816,9 +840,20 @@
             <div class="tile">
               <div class="k">MARO Auto-Sync</div>
               <div class="v">${o?.maro_auto_sync ? "ON" : "OFF"}</div>
-              <div class="hint">${o?.local_wss?.gbs_predicted_um != null ? `Pred ${esc(fmt(o.local_wss.gbs_predicted_um, 1, " µm"))}` : "Closed-loop GbS"}</div>
+              <div class="hint">${esc(syncHint)}</div>
             </div>
           </div>
+
+          ${
+            o?.maro_auto_sync && syncStatus === "maro_local_only"
+              ? `<div class="warn-box">
+                  <strong>MARO Model 1 is in Local-Only mode:</strong>
+                  MARO's local Firmware 2.2 API does not report shot weight (yield_g).
+                  Enable <strong>Hybrid mode</strong> in <em>MARO Model 1 → Reconfigure</em>
+                  for automatic MARO → E64 WS sync, or pair a local Bluetooth scale via blueprint.
+                </div>`
+              : ""
+          }
 
           ${
             maroShot

@@ -49,7 +49,8 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 ### 2. Local Grind-by-Sync („Xenia“ M2M Server) + MARO Model 1 & Generic Scale Auto-Sync
 - Implements the complete local Xenia HTTP protocol polled by the E64 WS every 2 s (`/api/v2/machine`, `/api/v2/mako` incl. `PU_SENS_FLOW_METER_FLOWRATE`, `/api/v2/brewratio`, `/api/v2/scripts/execute`).
 - Feeds measured extraction time & cup yield directly back to the E64 WS so **the grinder automatically motor-adjusts its burrs** for the next shot.
-- **Native [MARO Model 1](https://github.com/ressl/maro-model-1) v2.2+ Synergy** + **Generic Espresso Machine / Smart Scale Blueprint** (Acaia, Bookoo, Decent, Felicita, La Marzocco, Gaggiuino, ESPHome).
+- **Native [MARO Model 1](https://github.com/ressl/maro-model-1) v2.2+ Synergy:** Requires **Hybrid mode** (Local + MARO Home Cloud) on the MARO Model 1 integration because MARO's local Firmware 2.2 API does not expose shot weight (`yield_g`); the **E64 WS side itself runs 100 % locally** without Mahlkönig Sync Cloud.
+- **100 % Zero-Cloud Option (Generic Espresso Machine / Smart Scale Blueprint):** Bridge any local Bluetooth scale (Acaia, Bookoo, Decent, Felicita, ESPHome) together with MARO Local-Only (`binary_sensor.<maro>_brewing` + `sensor.<maro>_last_brew_duration`) or any other espresso machine directly to E64 WS GbS.
 - Dedicated HA entities for emulated machine status (`select.gbs_machine_status`), separate sensor & target brew-group temperatures (`number.gbs_machine_temp` / `number.gbs_machine_target_temp`), water tank, and Repair warning if the GbS port cannot be bound.
 
 ### 3. Mahlkönig Sync Cloud (`sync.mahlkoenig.com`)

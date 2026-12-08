@@ -227,6 +227,7 @@ def ws_get_overview(
             },
             "gbs": d.gbs,
             "maro_auto_sync": coord.maro_auto_sync,
+            "maro_sync_status": coord.get_maro_sync_status(),
             "last_maro_shot": d.last_maro_shot,
         },
     )

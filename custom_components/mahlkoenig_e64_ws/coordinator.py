@@ -802,12 +802,49 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 task.cancel()
         self._maro_fast_poll_task = None
 
-    def _get_maro_cloud_coordinators(self) -> list[Any]:
-        """Return loaded MARO Model 1 coordinators that have MARO Home Cloud enabled."""
-        coords = list(
+    def _get_all_maro_coordinators(self) -> list[Any]:
+        """Return all loaded MARO Model 1 coordinators."""
+        return list(
             (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
         )
-        return [c for c in coords if getattr(c, "cloud_enabled", True)]
+
+    def _get_maro_cloud_coordinators(self) -> list[Any]:
+        """Return loaded MARO Model 1 coordinators that have MARO Home Cloud enabled."""
+        return [
+            c
+            for c in self._get_all_maro_coordinators()
+            if getattr(c, "cloud_enabled", True)
+        ]
+
+    def get_maro_sync_status(self) -> str:
+        """Return machine-readable MARO -> E64 WS Auto-Sync readiness status.
+
+        MARO's Firmware 2.2 local REST API does not expose shot yield weight (`yield_g`),
+        so automatic MARO -> E64 WS Grind-by-Sync requires Hybrid or Cloud mode on the
+        MARO Model 1 integration (while the E64 WS integration itself runs 100% locally).
+        """
+        if not self.maro_auto_sync:
+            return "disabled"
+        maro_entries = self.hass.config_entries.async_entries("maro_model_1")
+        all_coords = self._get_all_maro_coordinators()
+        if maro_entries and not any(
+            entry.state == ConfigEntryState.LOADED for entry in maro_entries
+        ):
+            return "maro_not_loaded"
+        cloud_coords = [c for c in all_coords if getattr(c, "cloud_enabled", True)]
+        if cloud_coords:
+            if any(getattr(c, "local_enabled", False) for c in cloud_coords):
+                return "ready_hybrid"
+            return "ready_cloud"
+        if all_coords:
+            return "maro_local_only"
+        return "maro_not_installed"
+
+    def _build_gbs_snapshot(self) -> dict[str, Any]:
+        """Return live GbS snapshot enriched with MARO Auto-Sync readiness status."""
+        snap = self.gbs_machine.snapshot()
+        snap["maro_sync_status"] = self.get_maro_sync_status()
+        return snap
 
     @callback
     def _start_maro_fast_poll(self, *, initial_delay_s: float | None = None) -> None:
@@ -815,22 +852,30 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if not self.gbs_enabled or not self.maro_auto_sync:
             return
 
-        maro_entries = self.hass.config_entries.async_entries("maro_model_1")
-        maro_coordinators = self._get_maro_cloud_coordinators()
-        if maro_entries and not any(
-            entry.state == ConfigEntryState.LOADED for entry in maro_entries
-        ):
+        sync_status = self.get_maro_sync_status()
+        if sync_status == "maro_not_loaded":
             _LOGGER.warning(
                 "E64 WS GbS shot started, but MARO Model 1 integration is not loaded "
-                "(check MARO authentication in Home Assistant) — Auto-Sync cannot receive shots"
+                "(check MARO authentication in Home Assistant); Auto-Sync cannot receive shots"
             )
             return
+        if sync_status == "maro_local_only":
+            _LOGGER.warning(
+                "E64 WS GbS shot started, but MARO Model 1 is running in Local-Only mode "
+                "(MARO's local Firmware 2.2 API does not expose shot weight / yield_g). "
+                "Enable Hybrid mode (Local + MARO Home Cloud) in MARO Model 1 -> Reconfigure "
+                "for automatic MARO -> E64 WS sync, or bridge a local Bluetooth scale via the "
+                "generic_scale_or_machine_gbs_sync blueprint"
+            )
+            return
+
+        maro_coordinators = self._get_maro_cloud_coordinators()
         if maro_coordinators and not any(
             getattr(coord, "last_update_success", True) for coord in maro_coordinators
         ):
             _LOGGER.warning(
                 "E64 WS GbS shot started, but MARO Model 1 coordinator is currently unavailable "
-                "(check MARO authentication/connection) — Auto-Sync may time out"
+                "(check MARO authentication/connection); Auto-Sync may time out"
             )
 
         if not maro_coordinators:
@@ -993,7 +1038,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self.data.gbs_server_running = self.gbs_server.running
         self.data.gbs_server_error = self.gbs_server.last_error
         self.data.gbs_port = self.gbs_port
-        self.data.gbs = self.gbs_machine.snapshot()
+        self.data.gbs = self._build_gbs_snapshot()
         self.data.last_maro_shot = self._last_maro_shot
         self.async_update_listeners()
 
@@ -1049,7 +1094,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             gbs_server_running=self.gbs_server.running,
             gbs_server_error=self.gbs_server.last_error,
             gbs_port=self.gbs_port,
-            gbs=self.gbs_machine.snapshot(),
+            gbs=self._build_gbs_snapshot(),
             last_maro_shot=self._last_maro_shot,
             local_wss_enabled=self.local_wss_enabled,
             local_wss=prev.local_wss,
@@ -1099,7 +1144,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         # Refresh GbS snapshot right before returning so knob presses during I/O are never lost
         data.gbs_server_running = self.gbs_server.running
         data.gbs_server_error = self.gbs_server.last_error
-        data.gbs = self.gbs_machine.snapshot()
+        data.gbs = self._build_gbs_snapshot()
         data.last_maro_shot = self._last_maro_shot
 
         self._initialized = True

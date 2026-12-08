@@ -122,6 +122,9 @@ async def async_get_config_entry_diagnostics(
             "poll_count": gbs.get("poll_count"),
             "last_reported_in_range": gbs.get("last_reported_in_range"),
             "last_reported_source": gbs.get("last_reported_source"),
+            "maro_sync_status": (
+                coordinator.get_maro_sync_status() if coordinator else None
+            ),
         },
         "telemetry_summary": {
             "has_latest_grind": bool(data and data.latest_grind is not None),
