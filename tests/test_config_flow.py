@@ -327,3 +327,68 @@ async def test_options_flow_updates_settings(hass: HomeAssistant) -> None:
     assert entry.options[CONF_SCAN_INTERVAL] == 30
     assert entry.options[CONF_GBS_PORT] == 8090
     assert entry.options[CONF_MARO_AUTO_SYNC] is False
+
+
+@pytest.mark.asyncio
+async def test_password_fields_use_masked_password_selector(hass: HomeAssistant) -> None:
+    """Verify Cloud, Local WSS, and Reauth password fields use masked PASSWORD TextSelector."""
+    from homeassistant.helpers.selector import TextSelector, TextSelectorType
+
+    def _assert_password_selector(schema: Any, field: str) -> None:
+        matched = [
+            validator
+            for key, validator in schema.schema.items()
+            if getattr(key, "schema", key) == field
+        ]
+        assert len(matched) == 1, f"Expected {field} in schema"
+        selector = matched[0]
+        assert isinstance(selector, TextSelector)
+        assert selector.config["type"] == TextSelectorType.PASSWORD
+
+    # 1. Cloud setup step
+    res = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    res = await hass.config_entries.flow.async_configure(
+        res["flow_id"],
+        {
+            CONF_DEVICE_NAME: "E64 Mask Test",
+            CONF_ENABLE_CLOUD: True,
+            CONF_ENABLE_GBS: False,
+            CONF_ENABLE_LOCAL_WSS: False,
+        },
+    )
+    assert res["step_id"] == "cloud"
+    _assert_password_selector(res["data_schema"], CONF_CLOUD_PASSWORD)
+
+    # 2. Local WSS setup step
+    res = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    res = await hass.config_entries.flow.async_configure(
+        res["flow_id"],
+        {
+            CONF_DEVICE_NAME: "E64 Local Mask Test",
+            CONF_ENABLE_CLOUD: False,
+            CONF_ENABLE_GBS: False,
+            CONF_ENABLE_LOCAL_WSS: True,
+        },
+    )
+    assert res["step_id"] == "local_wss"
+    _assert_password_selector(res["data_schema"], CONF_LOCAL_PASSWORD)
+
+    # 3. Cloud reauth step
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="mask-reauth-001",
+        data={
+            CONF_ENABLE_CLOUD: True,
+            CONF_CLOUD_USERNAME: "barista@example.com",
+            CONF_CLOUD_PASSWORD: "secret",
+            CONF_STORE_ID: 3868,
+        },
+    )
+    entry.add_to_hass(hass)
+    reauth_res = await entry.start_reauth_flow(hass)
+    assert reauth_res["step_id"] == "reauth_confirm"
+    _assert_password_selector(reauth_res["data_schema"], CONF_CLOUD_PASSWORD)

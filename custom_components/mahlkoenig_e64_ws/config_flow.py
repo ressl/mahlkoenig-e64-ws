@@ -15,6 +15,11 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 import voluptuous as vol
 
@@ -85,6 +90,7 @@ from .tls import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 _CLOUD_DATA_KEYS = (
     CONF_CLOUD_USERNAME,
@@ -372,7 +378,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Required(CONF_CLOUD_USERNAME, default=default_user): str,
-                vol.Required(CONF_CLOUD_PASSWORD): str,
+                vol.Required(CONF_CLOUD_PASSWORD): _PASSWORD_SELECTOR,
                 vol.Optional(CONF_STORE_ID, default=default_store): str,
             }
         )
@@ -681,7 +687,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                             return await self.async_step_trust_certificate()
 
         pw_field = (
-            vol.Optional(CONF_LOCAL_PASSWORD, default="")
+            vol.Optional(CONF_LOCAL_PASSWORD)
             if existing_password
             else vol.Required(CONF_LOCAL_PASSWORD)
         )
@@ -692,7 +698,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Coerce(int), vol.Range(min=1, max=65535)
                 ),
                 vol.Required(CONF_LOCAL_ROLE, default=prev_role): str,
-                pw_field: str,
+                pw_field: _PASSWORD_SELECTOR,
             }
         )
         return self.async_show_form(
@@ -920,7 +926,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_CLOUD_PASSWORD): str}),
+            data_schema=vol.Schema({vol.Required(CONF_CLOUD_PASSWORD): _PASSWORD_SELECTOR}),
             errors=errors,
             description_placeholders={"username": username},
         )
