@@ -1,4 +1,4 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.1)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.2)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
  * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
@@ -11,7 +11,7 @@
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
-  const VERSION = "1.2.1";
+  const VERSION = "1.2.2";
 
   const TRACKED_TRANSLATION_KEYS = new Set([
     "grind_setting",
@@ -347,7 +347,33 @@
       this._trackedEntityIds = null;
       this._trackedEntitiesRef = null;
       this._lastFetch = 0;
+      this._fetchTimer = null;
       this._minRefreshMs = minRefreshMs;
+    }
+
+    disconnectedCallback() {
+      if (this._fetchTimer) {
+        clearTimeout(this._fetchTimer);
+        this._fetchTimer = null;
+      }
+    }
+
+    _scheduleFetch(immediate = false) {
+      if (immediate) {
+        if (this._fetchTimer) {
+          clearTimeout(this._fetchTimer);
+          this._fetchTimer = null;
+        }
+        this._lastFetch = Date.now();
+        this._fetch();
+        return;
+      }
+      if (this._fetchTimer) return;
+      this._fetchTimer = setTimeout(() => {
+        this._fetchTimer = null;
+        this._lastFetch = Date.now();
+        this._fetch();
+      }, 250);
     }
 
     static getConfigElement() {
@@ -399,8 +425,7 @@
         now - this._lastFetch > this._minRefreshMs
       ) {
         this._lastEntityStamp = stamp;
-        this._lastFetch = now;
-        this._fetch();
+        this._scheduleFetch(first);
       } else {
         this._onHassTick();
       }
@@ -1093,7 +1118,7 @@
                           ? `Dose ${fmt(r.dose_target_g, 1, "g")}`
                           : r.grind_time_target_s != null
                           ? `Time ${fmt(r.grind_time_target_s, 1, "s")}`
-                          : esc(r.mode || "Manual");
+                          : r.mode || "Manual";
                       const badge = r.selected
                         ? `<span class="pill ok">Selected</span>`
                         : r.active

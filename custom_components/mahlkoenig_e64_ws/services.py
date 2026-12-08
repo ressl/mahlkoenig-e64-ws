@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
 from .const import (
@@ -18,14 +19,46 @@ from .const import (
     LOCAL_DEV_GRINDER_ACTIONS,
     LOCAL_DEV_READ_COMMANDS,
     LOCAL_READ_ONLY_COMMANDS,
+    LOCAL_SPLASH_MAX_BYTES,
 )
 from .coordinator import MahlkoenigE64WsCoordinator
 from .gbs_server import MachineStatus
-from .local_db import LocalDatabaseError, parse_local_database_bytes, parse_machine_logs_zip
+from .local_db import LocalDatabaseError, parse_machine_logs_zip
 from .local_wss import LocalWssError
 from .sync_api import MahlkoenigApiError
 
 _LOGGER = logging.getLogger(__name__)
+_SENSITIVE_WSS_KEY_FRAGMENTS = (
+    "pass",
+    "pwd",
+    "secret",
+    "token",
+    "ssid",
+    "login",
+    "pin",
+    "hash",
+    "cookie",
+    "auth",
+    "key",
+    "psk",
+)
+_MAX_SPLASH_B64_CHARS = (LOCAL_SPLASH_MAX_BYTES * 4 // 3) + 1024
+
+
+def _scrub_sensitive_wss_response(obj: Any) -> Any:
+    """Recursively redact sensitive keys from raw WSS query responses (e.g. dev config dumps)."""
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            low = str(k).lower()
+            if any(frag in low for frag in _SENSITIVE_WSS_KEY_FRAGMENTS):
+                cleaned[k] = "<redacted>"
+            else:
+                cleaned[k] = _scrub_sensitive_wss_response(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_scrub_sensitive_wss_response(item) for item in obj]
+    return obj
 
 SERVICE_FORCE_REFRESH = "force_refresh"
 SERVICE_REPORT_SHOT = "report_shot"
@@ -276,7 +309,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             result = await coord.local_wss.async_query_command(command)
         except (LocalWssError, ValueError) as err:
             raise HomeAssistantError(f"Local WSS query failed: {err}") from err
-        return {"command": command, "response": result}
+        return {"command": command, "response": _scrub_sensitive_wss_response(result)}
 
     async def handle_get_local_database_summary(call: ServiceCall) -> ServiceResponse:
         coord = _resolve_coordinator(hass, call.data.get("entry_id"))
@@ -287,17 +320,11 @@ def async_register_services(hass: HomeAssistant) -> None:
         snap = coord.data.local_db if coord.data else None
         if refresh or snap is None:
             try:
-                raw_db = await coord.local_wss.async_download_database()
-                snap = await hass.async_add_executor_job(
-                    parse_local_database_bytes, raw_db
-                )
+                snap = await coord.async_refresh_local_db(force=True)
             except (LocalWssError, LocalDatabaseError) as err:
                 raise HomeAssistantError(f"Could not read local E64 WS database: {err}") from err
-            if coord.data is not None:
-                coord.data.local_db = snap
-                coord.data.local_wss.local_db = snap
-                coord._fuse_unified_telemetry(coord.data)
-                coord.async_update_listeners()
+        if snap is None:
+            raise HomeAssistantError("Local E64 WS database snapshot is unavailable")
         return {
             "totals": {
                 "total_grinds": snap.total_grinds,
@@ -363,31 +390,43 @@ def async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError("Local On-Grinder HTTPS/WSS is not enabled")
         file_path = call.data.get("file_path")
         image_b64 = call.data.get("image_base64")
-        filename = str(call.data.get("filename") or "splash.png")
         if file_path:
             raw_path = str(file_path).strip()
-            if not hass.config.is_allowed_path(raw_path):
-                raise HomeAssistantError(
-                    f"Path '{raw_path}' is not in Home Assistant allowlist_external_dirs"
-                )
-            p = Path(raw_path)
-            filename = p.name
+
+            def _read_allowed_splash(path_str: str) -> bytes:
+                if not hass.config.is_allowed_path(path_str):
+                    raise PermissionError(
+                        f"Path '{path_str}' is not in Home Assistant allowlist_external_dirs"
+                    )
+                p = Path(path_str)
+                st = p.stat()
+                if st.st_size <= 0:
+                    raise ValueError("Splash screen file is empty")
+                if st.st_size > LOCAL_SPLASH_MAX_BYTES:
+                    raise ValueError(
+                        f"Splash screen file exceeds {LOCAL_SPLASH_MAX_BYTES // (1024 * 1024)} MB limit"
+                    )
+                return p.read_bytes()
+
             try:
-                image_bytes = await hass.async_add_executor_job(p.read_bytes)
-            except OSError as err:
+                image_bytes = await hass.async_add_executor_job(_read_allowed_splash, raw_path)
+            except (PermissionError, ValueError, OSError) as err:
                 raise HomeAssistantError(f"Could not read splash screen file: {err}") from err
         elif image_b64:
+            b64_str = str(image_b64).strip()
+            if len(b64_str) > _MAX_SPLASH_B64_CHARS:
+                raise HomeAssistantError(
+                    f"image_base64 exceeds {LOCAL_SPLASH_MAX_BYTES // (1024 * 1024)} MB limit"
+                )
             try:
-                image_bytes = base64.b64decode(str(image_b64), validate=True)
+                image_bytes = base64.b64decode(b64_str, validate=True)
             except ValueError as err:
                 raise HomeAssistantError(f"Invalid image_base64 payload: {err}") from err
         else:
             raise HomeAssistantError("Provide either file_path or image_base64")
 
         try:
-            res = await coord.local_wss.async_upload_splash_screen(
-                image_bytes, filename=filename
-            )
+            res = await coord.local_wss.async_upload_splash_screen(image_bytes)
         except (LocalWssError, ValueError) as err:
             raise HomeAssistantError(f"Splash screen upload failed: {err}") from err
         return {"result": res}
@@ -417,7 +456,9 @@ def async_register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
-    hass.services.async_register(
+    # Privileged, state-mutating, and raw-diagnostic services require HA admin privileges
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_REPORT_SHOT,
         handle_report_shot,
@@ -432,19 +473,22 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_ABORT_SHOT,
         handle_abort_shot,
         schema=vol.Schema({vol.Optional("entry_id"): str}),
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_ARM_SHOT,
         handle_arm_shot,
         schema=vol.Schema({vol.Optional("entry_id"): str}),
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_SET_GBS_MACHINE_STATE,
         handle_set_gbs_machine_state,
@@ -476,21 +520,24 @@ def async_register_services(hass: HomeAssistant) -> None:
         vol.Optional("brew_temperature_c"): vol.All(vol.Coerce(float), vol.Range(min=70.0, max=100.0)),
         vol.Optional("brew_ratio"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=10.0)),
     }
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_CREATE_CLOUD_RECIPE,
         handle_create_cloud_recipe,
         schema=vol.Schema({**recipe_fields, vol.Required("name"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_UPDATE_CLOUD_RECIPE,
         handle_update_cloud_recipe,
         schema=vol.Schema({**recipe_fields, vol.Required("cloud_recipe_id"): vol.Coerce(int)}),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_ASSIGN_RECIPE_SLOT,
         handle_assign_recipe_slot,
@@ -503,7 +550,8 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_UPDATE_RECIPE_THRESHOLDS,
         handle_update_recipe_thresholds,
@@ -517,7 +565,8 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_MARK_NOTIFICATIONS_READ,
         handle_mark_notifications_read,
@@ -528,7 +577,8 @@ def async_register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_QUERY_LOCAL_WSS,
         handle_query_local_wss,
@@ -542,7 +592,8 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_GET_LOCAL_DATABASE_SUMMARY,
         handle_get_local_database_summary,
@@ -557,7 +608,8 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_GET_LOCAL_MACHINE_LOGS,
         handle_get_local_machine_logs,
@@ -571,21 +623,24 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_REBOOT,
         handle_reboot,
         schema=vol.Schema({vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_RESET_ESP,
         handle_reset_esp,
         schema=vol.Schema({vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_UPLOAD_SPLASH_SCREEN,
         handle_upload_splash_screen,
@@ -599,7 +654,8 @@ def async_register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_SEND_DEV_WSS_ACTION,
         handle_send_dev_wss_action,

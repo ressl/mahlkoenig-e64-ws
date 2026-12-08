@@ -1,19 +1,23 @@
 """Local SQLite database and CSV machine-log parsers for Mahlkönig E64 WS.
 
-Parses the official stock-firmware `GET /rest_api/download_database` SQLite snapshot
-and `GET /rest_api/download_machine_logs` ZIP archive on LAN (zero Cloud required).
-Sensitive keys (passwords, SSIDs, login hashes, tokens) are never extracted or retained.
+Parses the official stock-firmware `POST /rest_api/download_database` SQLite snapshot
+and `POST /rest_api/download_machine_logs` ZIP archive on LAN (zero Cloud required).
+Only explicitly allowlisted non-PII settings are exposed in `safe_settings`.
+`Wifi.StaSsid` is read strictly ephemerally in RAM for RSSI scan matching and never exposed.
 """
 
 from __future__ import annotations
 
+from collections import deque
 import csv
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 import io
 import json
 import sqlite3
 from typing import Any
 import zipfile
+import zlib
 
 from homeassistant.util import dt as dt_util
 
@@ -21,16 +25,31 @@ from .analytics import parse_timestamp
 from .const import LOCAL_DISC_LIFETIME_S, RECENT_GRINDS_LIMIT
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
-_SENSITIVE_SETTING_FRAGMENTS = (
-    "pass",
-    "pwd",
-    "secret",
-    "token",
-    "ssid",
-    "login",
-    "role.",
-    "pin",
-    "key",
+# Strict allowlist for safe_settings exported by services/diagnostics (never a denylist!)
+_SAFE_SETTING_EXACT = frozenset(
+    {
+        "Agsa.AgsaUponRecipeChange",
+        "Cloud.ConnectionEnabled",
+        "Cloud.TermsAcknowledged",
+        "Gbw.LastGbwCalibrationDate",
+        "Grinding.OvershootWeight",
+        "Grinding.Portafilter.DetectionEnabled",
+        "Grinding.SelectedRecipeIndex",
+        "System.Language",
+        "System.SetupWizard.State",
+        "Version",
+        "Wifi.Enabled",
+        "Wifi.Mode",
+        "Wifi.StaDhcp",
+        "timezoneId",
+        "timezoneIdWasEntered",
+    }
+)
+_SAFE_SETTING_PREFIXES = (
+    "Cloud.State.",
+    "Grinding.",
+    "Gbw.",
+    "Agsa.",
 )
 _MAX_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 
@@ -52,6 +71,7 @@ class LocalDatabaseSnapshot:
     latest_grind_id: int | None = None
     grinds_today: int = 0
     coffee_ground_today_g: float = 0.0
+    parsed_local_date: date | None = None
     recent_grinds: list[dict[str, Any]] = field(default_factory=list)
     recipes: list[dict[str, Any]] = field(default_factory=list)
     portafilters: list[dict[str, Any]] = field(default_factory=list)
@@ -72,9 +92,11 @@ class LocalDatabaseSnapshot:
     connected_wifi_ssid: str | None = None
 
 
-def _is_sensitive_setting_key(key: str) -> bool:
-    low = key.lower()
-    return any(frag in low for frag in _SENSITIVE_SETTING_FRAGMENTS)
+def _is_allowlisted_safe_setting(key: str) -> bool:
+    """Return True iff `key` is explicitly allowlisted as non-sensitive technical config."""
+    if key in _SAFE_SETTING_EXACT:
+        return True
+    return any(key.startswith(prefix) for prefix in _SAFE_SETTING_PREFIXES)
 
 
 def _decode_text(raw: Any) -> str | None:
@@ -113,9 +135,19 @@ def _safe_float(val: Any, div: float = 1.0, digits: int = 1) -> float | None:
 
 
 def _safe_int(val: Any) -> int | None:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
+    if isinstance(val, bool):
         return None
-    return int(val)
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, (bytes, bytearray, memoryview, str)):
+        text = _decode_text(val)
+        if text is None:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+    return None
 
 
 def _table_exists(cur: sqlite3.Cursor, table_name: str) -> bool:
@@ -191,8 +223,14 @@ def _open_in_memory_sqlite(db_bytes: bytes) -> sqlite3.Connection:
         buf[18] = 1
         buf[19] = 1
     conn = sqlite3.connect(":memory:")
-    conn.deserialize(bytes(buf))
-    conn.row_factory = sqlite3.Row
+    try:
+        conn.deserialize(bytes(buf))
+        # Read TEXT columns as raw bytes so malformed UTF-8 in any cell never crashes sqlite3
+        conn.text_factory = bytes
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -224,14 +262,14 @@ def parse_local_database_bytes(
                     if isinstance(decoded_ssid, str) and decoded_ssid:
                         snap.connected_wifi_ssid = decoded_ssid
                     continue
-                if _is_sensitive_setting_key(key):
-                    continue
                 raw_val = row["value"]
                 if key == "Gbs.State.EffectiveGrindSizePrediction":
                     snap.gbs_predicted_um = _parse_gbs_prediction_um(raw_val)
                     continue
                 if key == "M2m.CoffeeMachinesConfig":
                     snap.m2m_active_machine = _parse_m2m_active_machine(raw_val)
+                    continue
+                if not _is_allowlisted_safe_setting(key):
                     continue
 
                 decoded = _decode_setting_value(raw_val)
@@ -254,10 +292,8 @@ def parse_local_database_bytes(
                 elif key == "Cloud.ConnectionEnabled" and isinstance(decoded, bool):
                     snap.cloud_connection_enabled = decoded
 
-                # Retain only flat scalar safe settings (no welcome name / user PII)
-                if key not in ("System.WelcomeName",) and isinstance(
-                    decoded, (str, int, float, bool)
-                ):
+                # Retain only flat scalar allowlisted settings
+                if isinstance(decoded, (str, int, float, bool)):
                     snap.safe_settings[key] = decoded
 
         # ── 2. Local On-Grinder Recipes (Slots 1–6+) ─────────────────────────
@@ -370,20 +406,44 @@ def parse_local_database_bytes(
                 snap.latest_grind_id = _safe_int(agg["max_id"])
 
             # Local burr usage & health estimate (verified 250 h = 900_000 s from libNgxUi.so)
-            disc_reset_ts: str | None = None
+            disc_reset_dt = None
             if _table_exists(cur, "event_log"):
-                rrow = cur.execute(
-                    "SELECT event_date_time FROM event_log "
-                    "WHERE event_type_id = 8 AND event_date_time != '' "
-                    "ORDER BY event_id DESC LIMIT 1"
-                ).fetchone()
+                if _table_exists(cur, "event_types"):
+                    rrow = cur.execute(
+                        "SELECT e.event_date_time FROM event_log e "
+                        "LEFT JOIN event_types t ON e.event_type_id = t.event_type_id "
+                        "WHERE (CAST(t.event_type_name AS TEXT) = 'DiscUsageReset' OR e.event_type_id = 8) "
+                        "AND e.event_date_time IS NOT NULL AND CAST(e.event_date_time AS TEXT) != '' "
+                        "ORDER BY e.event_id DESC LIMIT 1"
+                    ).fetchone()
+                else:
+                    rrow = cur.execute(
+                        "SELECT event_date_time FROM event_log "
+                        "WHERE event_type_id = 8 "
+                        "AND event_date_time IS NOT NULL AND CAST(event_date_time AS TEXT) != '' "
+                        "ORDER BY event_id DESC LIMIT 1"
+                    ).fetchone()
                 if rrow and rrow["event_date_time"]:
-                    disc_reset_ts = _decode_text(rrow["event_date_time"])
-            if disc_reset_ts:
+                    disc_reset_dt = parse_timestamp(_decode_text(rrow["event_date_time"]))
+
+            if disc_reset_dt is not None:
+                # Find the highest grind_id strictly before disc_reset_dt so untimestamped grinds
+                # occurring AFTER the reset are accurately included (and BLOB timestamps work).
+                last_pre_reset_id = 0
+                for gts_row in cur.execute(
+                    "SELECT grind_id, grind_date_time FROM grind_log "
+                    "WHERE grind_date_time IS NOT NULL AND CAST(grind_date_time AS TEXT) != '' "
+                    "ORDER BY grind_id DESC"
+                ):
+                    gts = parse_timestamp(_decode_text(gts_row["grind_date_time"]))
+                    gid_val = _safe_int(gts_row["grind_id"])
+                    if gts is not None and gid_val is not None and gts < disc_reset_dt:
+                        last_pre_reset_id = gid_val
+                        break
                 d_row = cur.execute(
                     "SELECT COALESCE(SUM(CASE WHEN grind_duration > 0 THEN grind_duration ELSE 0 END), 0) "
-                    "FROM grind_log WHERE grind_date_time >= ?",
-                    (disc_reset_ts,),
+                    "FROM grind_log WHERE grind_id > ?",
+                    (last_pre_reset_id,),
                 ).fetchone()
                 snap.disc_usage_s = round(float(d_row[0] or 0) / 1000.0, 1) if d_row else 0.0
             else:
@@ -463,13 +523,16 @@ def parse_local_database_bytes(
             )
 
             today_local = dt_util.now().date()
+            snap.parsed_local_date = today_local
             today_count = 0
             today_mg = 0.0
+            # Pre-filter in SQL with a 1-day UTC margin so huge histories skip old rows
+            min_date_prefix = (today_local - timedelta(days=1)).isoformat()
 
-            # Compute today's totals over all timestamped rows from today
             for trow in cur.execute(
                 "SELECT grind_date_time, grind_weight FROM grind_log "
-                "WHERE grind_date_time IS NOT NULL AND grind_date_time != ''"
+                "WHERE grind_date_time IS NOT NULL AND CAST(grind_date_time AS TEXT) >= ?",
+                (min_date_prefix,),
             ):
                 ts = parse_timestamp(_decode_text(trow["grind_date_time"]))
                 if ts is not None and dt_util.as_local(ts).date() == today_local:
@@ -590,13 +653,16 @@ def parse_local_database_bytes(
                     continue
                 if tid not in latest_by_type:
                     latest_by_type[tid] = aid
-                    if int(arow["alert_active"] or 0) == 1:
+                    if (_safe_int(arow["alert_active"]) or 0) == 1:
                         active_latest_ids.add(aid)
 
-            for arow in all_alert_rows[:50]:
+            # Build active_alerts across ALL rows (never dropped by the 50-row history cap!)
+            for idx, arow in enumerate(all_alert_rows):
                 aid = _safe_int(arow["alert_id"])
-                active_flag = bool(arow["alert_active"])
                 is_active = bool(aid is not None and aid in active_latest_ids)
+                if idx >= 50 and not is_active:
+                    continue
+                active_flag = (_safe_int(arow["alert_active"]) or 0) == 1
                 entry = {
                     "alert_id": aid,
                     "alert_type": _decode_text(arow["alert_type_name"]) or "Unknown",
@@ -606,7 +672,8 @@ def parse_local_database_bytes(
                     "related_id": _safe_int(arow["alert_related_id"]),
                     "active": is_active,
                 }
-                snap.alerts.append(entry)
+                if idx < 50:
+                    snap.alerts.append(entry)
                 if is_active:
                     snap.active_alerts.append(entry)
 
@@ -638,7 +705,9 @@ def parse_local_database_bytes(
                 )
 
         return snap
-    except sqlite3.Error as err:
+    except LocalDatabaseError:
+        raise
+    except (sqlite3.Error, ValueError, TypeError, OverflowError) as err:
         raise LocalDatabaseError(f"Failed to parse E64 WS SQLite database: {err}") from err
     finally:
         if conn is not None:
@@ -651,8 +720,8 @@ def parse_machine_logs_zip(zip_bytes: bytes, *, limit: int = 50) -> dict[str, An
         raise LocalDatabaseError("Downloaded machine logs payload is not a valid ZIP archive")
 
     limit = max(1, min(500, int(limit)))
-    grind_logs: list[dict[str, Any]] = []
-    service_logs: list[dict[str, Any]] = []
+    grind_logs: deque[dict[str, Any]] = deque(maxlen=limit)
+    service_logs: deque[dict[str, Any]] = deque(maxlen=limit)
     files: list[str] = []
 
     try:
@@ -670,17 +739,30 @@ def parse_machine_logs_zip(zip_bytes: bytes, *, limit: int = 50) -> dict[str, An
                     continue
                 raw_text = zf.read(info).decode("utf-8", errors="replace")
                 reader = csv.DictReader(io.StringIO(raw_text))
-                rows = [dict(r) for _, r in zip(range(limit), reader, strict=False)]
+                # Keep the NEWEST `limit` rows (tail of chronological CSV)
+                tail_rows: deque[dict[str, Any]] = deque(maxlen=limit)
+                for row in reader:
+                    tail_rows.append(dict(row))
                 low = name.lower()
                 if "grindlog" in low:
-                    grind_logs.extend(rows)
+                    grind_logs.extend(tail_rows)
                 elif "servicelog" in low:
-                    service_logs.extend(rows)
-    except zipfile.BadZipFile as err:
-        raise LocalDatabaseError(f"Corrupt machine logs ZIP archive: {err}") from err
+                    service_logs.extend(tail_rows)
+    except LocalDatabaseError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        csv.Error,
+        zlib.error,
+        RuntimeError,
+        NotImplementedError,
+        OSError,
+        ValueError,
+    ) as err:
+        raise LocalDatabaseError(f"Corrupt or unsupported machine logs ZIP archive: {err}") from err
 
     return {
         "files": files,
-        "grind_logs": grind_logs[:limit],
-        "service_logs": service_logs[:limit],
+        "grind_logs": list(grind_logs),
+        "service_logs": list(service_logs),
     }

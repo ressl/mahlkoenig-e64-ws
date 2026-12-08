@@ -67,8 +67,8 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry[MahlkoenigE64WsCoordinator]
 ) -> dict[str, Any]:
     """Return minimal, privacy-preserving diagnostic snapshot across Cloud, GbS, and Local WSS."""
-    coordinator = entry.runtime_data
-    data = coordinator.data
+    coordinator: MahlkoenigE64WsCoordinator | None = getattr(entry, "runtime_data", None)
+    data = coordinator.data if coordinator is not None else None
     gbs = data.gbs if data and isinstance(data.gbs, dict) else {}
     status = data.device_status if data and isinstance(data.device_status, dict) else {}
     driver_data = (
@@ -93,12 +93,12 @@ async def async_get_config_entry_diagnostics(
         "config": _extract_allowlisted_config(entry),
         "local_wss_tls": tls_info,
         "paths": {
-            "cloud_enabled": coordinator.cloud_enabled,
+            "cloud_enabled": coordinator.cloud_enabled if coordinator else False,
             "cloud_connected": data.cloud_connected if data else False,
-            "gbs_enabled": coordinator.gbs_enabled,
-            "gbs_server_running": coordinator.gbs_server.running,
-            "gbs_has_error": bool(coordinator.gbs_server.last_error),
-            "local_wss_enabled": coordinator.local_wss_enabled,
+            "gbs_enabled": coordinator.gbs_enabled if coordinator else False,
+            "gbs_server_running": coordinator.gbs_server.running if coordinator else False,
+            "gbs_has_error": bool(coordinator.gbs_server.last_error) if coordinator else False,
+            "local_wss_enabled": coordinator.local_wss_enabled if coordinator else False,
             "local_wss_connected": data.local_wss.connected if data else False,
             "local_wss_stream_active": data.local_wss.stream_active if data else False,
             "local_db_synced": bool(data and data.local_db is not None),

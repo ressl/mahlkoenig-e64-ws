@@ -10,6 +10,7 @@ Coordinates all three stock-firmware communication paths:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -78,6 +79,7 @@ from .const import (
     GBS_MARO_FAST_POLL_INTERVAL_S,
     GBS_MARO_FAST_POLL_MAX_ATTEMPTS,
     LOCAL_DB_MIN_REFRESH_INTERVAL_S,
+    LOCAL_DB_PERIODIC_INTERVAL_S,
     LOCAL_WIFI_SCAN_INTERVAL_S,
     LOCAL_WSS_ACTIVE_POLL_S,
     LOCAL_WSS_TOLERATED_FAILURES,
@@ -230,18 +232,30 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._last_local_version_sync_mono: float = 0.0
         self._initialized: bool = False
         self._last_seen_grind_uuid: str | None = None
+        self._seen_grind_uuids: OrderedDict[str, None] = OrderedDict()
+        self._local_db_uuids_seeded: bool = False
+        self._cloud_uuids_seeded: bool = False
         self._last_seen_local_grind_id: int | None = None
-        self._local_grind_observed_at: dict[int, datetime] = {}
+        self._local_grind_observed_at: OrderedDict[int, datetime] = OrderedDict()
         self._grind_history_buffer: list[dict[str, Any]] = []
         self._cloud_brew_by_uuid: dict[str, dict[str, Any]] = {}
         self._cloud_ts_by_uuid: dict[str, datetime] = {}
+        self._cloud_unavailable_logged: bool = False
+
+        # Concurrency & monotonic sequence guards between stream, post-grind DB, and periodic poll
+        self._local_db_lock = asyncio.Lock()
+        self._latest_local_db: LocalDatabaseSnapshot | None = None
+        self._latest_local_db_sync: datetime | None = None
+        self._local_wss_stream_seq: int = 0
+        self._stream_backoff_s: float = 5.0
+        self._local_db_refresh_pending: bool = False
 
         # Persistent local WSS stream state
         self._local_wss_stream_task: asyncio.Task[None] | None = None
         self._local_wss_stop_event: asyncio.Event = asyncio.Event()
         self._local_db_refresh_task: asyncio.Task[None] | None = None
         self._last_stream_grind_state: str | None = None
-        self._last_stream_grind_sig: tuple[Any, Any] | None = None
+        self._last_stream_result_weight: float | None = None
         self._last_stream_push_sig: tuple[Any, ...] | None = None
 
         # Runtime settings adjustable via HA Number/Switch/Select entities
@@ -466,6 +480,14 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         """Cleanly stop local GbS HTTP server, persistent WSS stream, and subscriptions."""
         self._stop_maro_fast_poll()
         self._local_wss_stop_event.set()
+        if self._unsub_maro_listener is not None:
+            self._unsub_maro_listener()
+            self._unsub_maro_listener = None
+        if self._unsub_maro_status_listener is not None:
+            self._unsub_maro_status_listener()
+            self._unsub_maro_status_listener = None
+        # Stop GbS server first so no incoming GbS HTTP callbacks spawn new tasks during teardown
+        await self.gbs_server.async_stop()
         for task_attr in ("_local_wss_stream_task", "_local_db_refresh_task"):
             task = getattr(self, task_attr, None)
             if task is not None and not task.done():
@@ -475,13 +497,6 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 except asyncio.CancelledError:
                     pass
             setattr(self, task_attr, None)
-        if self._unsub_maro_listener is not None:
-            self._unsub_maro_listener()
-            self._unsub_maro_listener = None
-        if self._unsub_maro_status_listener is not None:
-            self._unsub_maro_status_listener()
-            self._unsub_maro_status_listener = None
-        await self.gbs_server.async_stop()
 
     async def async_force_refresh(self, *, include_slow: bool = True) -> None:
         """Force an immediate non-debounced refresh across all tiers."""
@@ -499,7 +514,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     async def _async_run_local_wss_stream(self) -> None:
         """Keep a persistent LAN WSS session open for near-real-time scale/state/grind push."""
         assert self.local_wss is not None
-        backoff_s = 5.0
+        self._stream_backoff_s = 5.0
         try:
             # Brief yield so initial setup completes cleanly before opening the live stream
             await asyncio.sleep(0.5)
@@ -511,7 +526,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                         active_interval_s=LOCAL_WSS_ACTIVE_POLL_S,
                         stop_event=self._local_wss_stop_event,
                     )
-                    backoff_s = 5.0
+                    self._stream_backoff_s = 5.0
                 except asyncio.CancelledError:
                     raise
                 except LocalWssCertificateError as err:
@@ -544,17 +559,34 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                             self.async_update_listeners()
                     _LOGGER.debug(
                         "Local WSS stream reconnecting in %.0fs (%s): %s",
-                        backoff_s,
+                        self._stream_backoff_s,
                         self.local_wss.host,
                         err,
                     )
                     try:
                         await asyncio.wait_for(
-                            self._local_wss_stop_event.wait(), timeout=backoff_s
+                            self._local_wss_stop_event.wait(), timeout=self._stream_backoff_s
                         )
                     except TimeoutError:
                         pass
-                    backoff_s = min(60.0, backoff_s * 1.6)
+                    self._stream_backoff_s = min(60.0, self._stream_backoff_s * 1.6)
+                except Exception as err:  # noqa: BLE001
+                    # Never let an unexpected callback/entity error permanently kill the stream
+                    _LOGGER.warning(
+                        "Unexpected error in local WSS stream (%s); reconnecting in %.0fs: %s",
+                        self.local_wss.host,
+                        self._stream_backoff_s,
+                        err,
+                    )
+                    if self.data is not None:
+                        self.data.local_wss.stream_active = False
+                    try:
+                        await asyncio.wait_for(
+                            self._local_wss_stop_event.wait(), timeout=self._stream_backoff_s
+                        )
+                    except TimeoutError:
+                        pass
+                    self._stream_backoff_s = min(60.0, self._stream_backoff_s * 1.6)
         except asyncio.CancelledError:
             return
         finally:
@@ -567,8 +599,14 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             return
 
         self._local_wss_consecutive_failures = 0
+        self._stream_backoff_s = 5.0
+        was_reauth = (
+            self._local_wss_auth_reauth_started
+            or self._local_wss_cert_reauth_started
+            or not self._local_wss_tls_verified_once
+        )
         self._local_wss_auth_reauth_started = False
-        if not self._local_wss_tls_verified_once or self._local_wss_cert_reauth_started:
+        if was_reauth:
             self._local_wss_tls_verified_once = True
             self._local_wss_cert_reauth_started = False
             ir.async_delete_issue(self.hass, DOMAIN, self._cert_mismatch_issue_id())
@@ -584,6 +622,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if not snap.driver_config and self.data.local_wss.driver_config:
             snap.driver_config = dict(self.data.local_wss.driver_config)
         self.data.local_wss = snap
+        self._local_wss_stream_seq += 1
         self._apply_local_wss_metadata(self.data, snap)
 
         dd = (
@@ -592,22 +631,31 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             else {}
         )
         curr_state = str(dd.get("grindState") or "Idle")
-        curr_sig = (dd.get("motorRunTimeMs"), dd.get("grindResultWeightGr"))
+        raw_res_w = dd.get("grindResultWeightGr")
+        curr_res_w = (
+            round(float(raw_res_w), 3)
+            if isinstance(raw_res_w, (int, float)) and not isinstance(raw_res_w, bool)
+            else None
+        )
 
+        # Trigger local DB sync ONLY when returning to Idle or when a new final result weight appears while Idle
+        # (never mid-grind on motorRunTimeMs ticks)
         grind_finished = (
             self._last_stream_grind_state is not None
             and self._last_stream_grind_state.lower() != "idle"
             and curr_state.lower() == "idle"
         )
-        result_changed = (
-            self._last_stream_grind_sig is not None
-            and curr_sig != self._last_stream_grind_sig
-            and curr_sig != (None, None)
+        idle_result_changed = (
+            curr_state.lower() == "idle"
+            and self._last_stream_result_weight is not None
+            and curr_res_w is not None
+            and curr_res_w != self._last_stream_result_weight
         )
         self._last_stream_grind_state = curr_state
-        self._last_stream_grind_sig = curr_sig
+        if curr_res_w is not None:
+            self._last_stream_result_weight = curr_res_w
 
-        if grind_finished or result_changed:
+        if grind_finished or idle_result_changed:
             self._schedule_local_db_refresh()
 
         scale_raw = dd.get("grindCurrentWeightGr")
@@ -644,12 +692,14 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
 
     @callback
     def _schedule_local_db_refresh(self) -> None:
-        """Trigger a non-overlapping local SQLite DB download right after a grind completes."""
+        """Trigger a serialized local SQLite DB download right after a grind completes (with trailing re-arm)."""
         if (
             self._local_db_refresh_task is not None
             and not self._local_db_refresh_task.done()
         ):
+            self._local_db_refresh_pending = True
             return
+        self._local_db_refresh_pending = False
         self._local_db_refresh_task = self.config_entry.async_create_background_task(
             self.hass,
             self._async_immediate_local_db_refresh(),
@@ -659,12 +709,28 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     async def _async_immediate_local_db_refresh(self) -> None:
         """Wait briefly for the grinder to commit SQLite, then download & push updates."""
         try:
-            await asyncio.sleep(0.8)
-            if self.data is None:
-                return
-            await self._async_refresh_local_db(self.data, force=True)
-            self._fuse_unified_telemetry(self.data)
-            self.async_update_listeners()
+            while True:
+                self._local_db_refresh_pending = False
+                prev_id = self._last_seen_local_grind_id
+                await asyncio.sleep(0.8)
+                if self.data is None:
+                    return
+                await self._async_refresh_local_db(self.data, force=True)
+                # If grinder hadn't committed the new grind_id yet, retry once after 1.2 s
+                if (
+                    prev_id is not None
+                    and self._last_seen_local_grind_id == prev_id
+                    and not self._local_wss_stop_event.is_set()
+                ):
+                    await asyncio.sleep(1.2)
+                    if self.data is None:
+                        return
+                    await self._async_refresh_local_db(self.data, force=True)
+                if self.data is not None:
+                    self._fuse_unified_telemetry(self.data)
+                    self.async_update_listeners()
+                if not self._local_db_refresh_pending:
+                    break
         except asyncio.CancelledError:
             return
         except Exception as err:  # noqa: BLE001
@@ -992,6 +1058,8 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             hardware_faults=list(prev.hardware_faults),
         )
 
+        start_stream_seq = self._local_wss_stream_seq
+
         # ── Path 1: Mahlkönig Sync Cloud ─────────────────────────────────────
         if self.cloud_enabled and self.sync_api is not None:
             await self._async_poll_cloud(data, now)
@@ -999,6 +1067,31 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         # ── Path 3: Local On-Grinder HTTPS / REST / WSS ──────────────────────
         if self.local_wss_enabled and self.local_wss is not None:
             await self._async_poll_local_wss(data, now)
+
+        # Re-adopt fresher live WSS stream snapshot if one arrived while this poll awaited I/O,
+        # while unconditionally preserving any slow-tier metadata refreshed during this poll.
+        if self.data is not None and self._local_wss_stream_seq > start_stream_seq:
+            live_snap = self.data.local_wss
+            if data.local_wss.version_info:
+                live_snap.version_info = dict(data.local_wss.version_info)
+            if data.local_wss.wifi_info:
+                live_snap.wifi_info = dict(data.local_wss.wifi_info)
+            if data.local_wss.fw_update_state:
+                live_snap.fw_update_state = dict(data.local_wss.fw_update_state)
+            if data.local_wss.wifi_rssi_dbm is not None or (
+                self._last_local_wifi_scan_mono >= now
+            ):
+                live_snap.wifi_rssi_dbm = data.local_wss.wifi_rssi_dbm
+                live_snap.wifi_channel = data.local_wss.wifi_channel
+            data.local_wss = live_snap
+            self._apply_local_wss_metadata(data, live_snap)
+
+        # Always adopt the single authoritative locked local_db reference (whether updated by
+        # THIS poll, a concurrent post-grind DB refresh, or the local DB summary service).
+        if self._latest_local_db is not None:
+            data.local_db = self._latest_local_db
+            data.local_wss.local_db = self._latest_local_db
+            data.local_db_last_sync = self._latest_local_db_sync
 
         # ── Unified Data Fusion across Cloud, Local DB, and Live WSS ─────────
         self._fuse_unified_telemetry(data)
@@ -1041,9 +1134,16 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             data.cloud_connected = False
             if not self.gbs_enabled and not self.local_wss_enabled:
                 raise UpdateFailed(f"Mahlkönig Sync Cloud error: {err}") from err
-            _LOGGER.warning("Mahlkönig Sync Cloud temporarily unavailable: %s", err)
+            if not self._cloud_unavailable_logged:
+                self._cloud_unavailable_logged = True
+                _LOGGER.warning("Mahlkönig Sync Cloud temporarily unavailable: %s", err)
+            else:
+                _LOGGER.debug("Mahlkönig Sync Cloud still unavailable: %s", err)
             return
 
+        if self._cloud_unavailable_logged:
+            self._cloud_unavailable_logged = False
+            _LOGGER.info("Mahlkönig Sync Cloud connection restored")
         data.cloud_connected = True
         selected_device = self._pick_device(devices)
         data.device = selected_device
@@ -1270,8 +1370,13 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             try:
                 snap = await self.local_wss.async_fetch_snapshot(include_config=include_config)
                 self._local_wss_consecutive_failures = 0
+                was_reauth = (
+                    self._local_wss_auth_reauth_started
+                    or self._local_wss_cert_reauth_started
+                    or not self._local_wss_tls_verified_once
+                )
                 self._local_wss_auth_reauth_started = False
-                if not self._local_wss_tls_verified_once or self._local_wss_cert_reauth_started:
+                if was_reauth:
                     self._local_wss_tls_verified_once = True
                     self._local_wss_cert_reauth_started = False
                     ir.async_delete_issue(self.hass, DOMAIN, self._cert_mismatch_issue_id())
@@ -1332,50 +1437,80 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             await self._async_refresh_local_wifi_info(data, now)
             await self._async_refresh_local_wifi_rssi(data, now)
 
+    async def async_refresh_local_db(
+        self, *, force: bool = True
+    ) -> LocalDatabaseSnapshot | None:
+        """Public locked entry point for services/actions to refresh and fuse the local SQLite DB."""
+        if self.data is None:
+            return None
+        snap = await self._async_refresh_local_db(self.data, force=force, raise_on_error=True)
+        if snap is not None and self.data is not None:
+            self._fuse_unified_telemetry(self.data)
+            self.async_update_listeners()
+        return snap or (self.data.local_db if self.data else None)
+
     async def _async_refresh_local_db(
-        self, data: E64WsCoordinatorData, *, force: bool = False
-    ) -> None:
-        """Download and parse the local E64 WS SQLite database (zero Cloud required)."""
+        self,
+        data: E64WsCoordinatorData,
+        *,
+        force: bool = False,
+        raise_on_error: bool = False,
+    ) -> LocalDatabaseSnapshot | None:
+        """Download and parse the local E64 WS SQLite database (serialized with asyncio.Lock)."""
         if self.local_wss is None:
-            return
+            return None
         if not inspect.iscoroutinefunction(
             getattr(self.local_wss, "async_download_database", None)
         ):
-            return
+            return None
         if getattr(self.local_wss, "verify_ssl", False) is not True:
-            return
-        now = time.monotonic()
-        if (
-            not force
-            and self._last_local_db_sync_mono > 0
-            and (now - self._last_local_db_sync_mono) < LOCAL_DB_MIN_REFRESH_INTERVAL_S
-        ):
-            return
+            return None
 
-        try:
-            raw_db = await self.local_wss.async_download_database()
-            parsed = await self.hass.async_add_executor_job(
-                parse_local_database_bytes, raw_db
-            )
-        except (LocalWssError, LocalDatabaseError) as err:
-            _LOGGER.debug("Local SQLite database download/parse skipped: %s", err)
-            return
+        async with self._local_db_lock:
+            now = time.monotonic()
+            min_interval = LOCAL_DB_MIN_REFRESH_INTERVAL_S if force else LOCAL_DB_PERIODIC_INTERVAL_S
+            if (
+                not force
+                and self._last_local_db_sync_mono > 0
+                and (now - self._last_local_db_sync_mono) < min_interval
+            ):
+                return data.local_db
 
-        self._last_local_db_sync_mono = now
-        if (
-            self._initialized
-            and self._last_seen_local_grind_id is not None
-            and parsed.latest_grind_id is not None
-            and parsed.latest_grind_id > self._last_seen_local_grind_id
-        ):
-            # Record observation time for any newly detected grind (backfills empty NTP dates)
-            self._local_grind_observed_at[parsed.latest_grind_id] = dt_util.utcnow()
-        if parsed.latest_grind_id is not None:
-            self._last_seen_local_grind_id = parsed.latest_grind_id
+            try:
+                raw_db = await self.local_wss.async_download_database()
+                parsed = await self.hass.async_add_executor_job(
+                    parse_local_database_bytes, raw_db
+                )
+            except (LocalWssError, LocalDatabaseError) as err:
+                if raise_on_error:
+                    raise
+                _LOGGER.debug("Local SQLite database download/parse skipped: %s", err)
+                return None
 
-        data.local_db = parsed
-        data.local_wss.local_db = parsed
-        data.local_db_last_sync = dt_util.utcnow()
+            self._last_local_db_sync_mono = time.monotonic()
+            if (
+                self._initialized
+                and self._last_seen_local_grind_id is not None
+                and parsed.latest_grind_id is not None
+                and parsed.latest_grind_id > self._last_seen_local_grind_id
+            ):
+                # Record observation time for any newly detected grind (backfills empty NTP dates)
+                self._local_grind_observed_at[parsed.latest_grind_id] = dt_util.utcnow()
+                while len(self._local_grind_observed_at) > 100:
+                    self._local_grind_observed_at.popitem(last=False)
+            if parsed.latest_grind_id is not None and (
+                self._last_seen_local_grind_id is None
+                or parsed.latest_grind_id > self._last_seen_local_grind_id
+            ):
+                self._last_seen_local_grind_id = parsed.latest_grind_id
+
+            synced_at = dt_util.utcnow()
+            self._latest_local_db = parsed
+            self._latest_local_db_sync = synced_at
+            data.local_db = parsed
+            data.local_wss.local_db = parsed
+            data.local_db_last_sync = synced_at
+            return parsed
 
     async def _async_refresh_local_version_info(
         self, data: E64WsCoordinatorData, now: float
@@ -1501,9 +1636,9 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                     best_rssi = rssi_int
                     ch = net.get("channel")
                     best_ch = int(ch) if isinstance(ch, (int, float)) and not isinstance(ch, bool) else None
-        if best_rssi is not None:
-            data.local_wss.wifi_rssi_dbm = best_rssi
-            data.local_wss.wifi_channel = best_ch
+        # Update RSSI/channel (and clear stale RSSI when connected SSID is no longer visible)
+        data.local_wss.wifi_rssi_dbm = best_rssi
+        data.local_wss.wifi_channel = best_ch
 
     def _apply_local_wss_metadata(
         self, data: E64WsCoordinatorData, snap: LocalWssSnapshot
@@ -1548,17 +1683,30 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         """Compute grinds_today and coffee_ground_today_g from Local DB (preferred) or Cloud."""
         today_local = dt_util.now().date()
         if data.local_db is not None:
-            count = data.local_db.grinds_today
-            grams = data.local_db.coffee_ground_today_g
-            # Include recent untimestamped grinds whose timestamp we know from Cloud or live WSS
+            same_day = (
+                data.local_db.parsed_local_date is None
+                or data.local_db.parsed_local_date == today_local
+            )
+            count = data.local_db.grinds_today if same_day else 0
+            grams = data.local_db.coffee_ground_today_g if same_day else 0.0
+            # Include untimestamped grinds (or post-midnight timestamped grinds if DB date is stale)
             for rec in data.local_db.recent_grinds:
-                if rec.get("timestamp"):
+                raw_ts = rec.get("timestamp")
+                if raw_ts and same_day:
                     continue
                 gid = rec.get("grind_id")
                 uid = str(rec.get("event_uuid") or "")
                 ts = (
-                    self._cloud_ts_by_uuid.get(uid)
-                    or (self._local_grind_observed_at.get(gid) if isinstance(gid, int) else None)
+                    parse_timestamp(raw_ts)
+                    if raw_ts
+                    else (
+                        self._cloud_ts_by_uuid.get(uid)
+                        or (
+                            self._local_grind_observed_at.get(gid)
+                            if isinstance(gid, int)
+                            else None
+                        )
+                    )
                 )
                 if ts is not None and dt_util.as_local(ts).date() == today_local:
                     count += 1
@@ -1743,15 +1891,41 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             data.active_error_count = cloud_err_cnt
             data.last_error_text = cloud_err_text
 
-        # Fire deduplicated grind_completed event when a new grind UUID appears (Local OR Cloud)
+        # Per-source monotonic grind_completed event deduplication across Local DB & Sync Cloud:
+        # Each source seeds its historical UUIDs the FIRST time it delivers data (even if HA
+        # started while the grinder was powered off), so historical grinds NEVER fire phantom events.
+        seeded_just_now = False
+        if not self._local_db_uuids_seeded and data.local_db is not None:
+            for rec in data.local_db.recent_grinds:
+                ruid = str(rec.get("event_uuid") or "")
+                if ruid:
+                    self._seen_grind_uuids[ruid] = None
+            self._local_db_uuids_seeded = True
+            seeded_just_now = True
+
+        if not self._cloud_uuids_seeded and (data.recent_grinds or data.cloud_latest_grind):
+            for rec in data.recent_grinds:
+                if isinstance(rec, dict):
+                    ruid = str(rec.get("eventUuid") or "")
+                    if ruid:
+                        self._seen_grind_uuids[ruid] = None
+            if data.cloud_latest_grind and data.cloud_latest_grind.event_uuid:
+                self._seen_grind_uuids[data.cloud_latest_grind.event_uuid] = None
+            self._cloud_uuids_seeded = True
+            seeded_just_now = True
+
         new_uuid = data.latest_grind.event_uuid if data.latest_grind else None
         if new_uuid:
             if (
                 self._initialized
-                and self._last_seen_grind_uuid
-                and new_uuid != self._last_seen_grind_uuid
+                and not seeded_just_now
+                and new_uuid not in self._seen_grind_uuids
             ):
                 self._fire_new_grind_event(data.latest_grind)
+            self._seen_grind_uuids[new_uuid] = None
+            self._seen_grind_uuids.move_to_end(new_uuid)
+            while len(self._seen_grind_uuids) > 200:
+                self._seen_grind_uuids.popitem(last=False)
             self._last_seen_grind_uuid = new_uuid
 
     def _handle_local_wss_certificate_error(self) -> None:

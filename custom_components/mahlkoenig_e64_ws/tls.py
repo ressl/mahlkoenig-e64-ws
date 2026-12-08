@@ -116,6 +116,19 @@ def join_pem_bundle(fetched: list[FetchedCertificate]) -> str:
     return "".join(pems)
 
 
+def _sanitize_cert_dn(value: str, *, max_len: int = 160) -> str:
+    """Sanitize untrusted X.509 subject/issuer DN strings before Markdown rendering (blocks injection)."""
+    # Keep only safe printable ASCII/Latin DN characters; strip newlines, backticks, Markdown syntax
+    cleaned = "".join(
+        ch if (ch.isprintable() and ch not in "`*_[]()!<>\\|\r\n\t") else " "
+        for ch in str(value or "")
+    )
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_len:
+        cleaned = f"{cleaned[: max_len - 1]}…"
+    return cleaned or "unknown"
+
+
 def format_certificate_list(
     fetched: list[FetchedCertificate],
     old_fingerprints: set[str] | None = None,
@@ -131,10 +144,12 @@ def format_certificate_list(
             status_tag = (
                 " *(unchanged)*" if info.fingerprint in old_fingerprints else " *(NEW)*"
             )
+        safe_subject = _sanitize_cert_dn(info.subject)
+        safe_issuer = _sanitize_cert_dn(info.issuer)
         lines.append(
             f"- **Port {item.port}{status_tag}**\n"
-            f"  - Subject: `{info.subject}`\n"
-            f"  - Issuer: `{info.issuer}`\n"
+            f"  - Subject: `{safe_subject}`\n"
+            f"  - Issuer: `{safe_issuer}`\n"
             f"  - Valid: `{info.not_before.date().isoformat()}` to `{info.not_after.date().isoformat()}`\n"
             f"  - SHA-256: `{info.fingerprint}`"
         )

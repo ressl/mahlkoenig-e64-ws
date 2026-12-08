@@ -29,6 +29,31 @@ def _wss_driver_data(data: E64WsCoordinatorData) -> dict[str, Any]:
     return {}
 
 
+def _is_burr_replacement_due(
+    coord: MahlkoenigE64WsCoordinator, data: E64WsCoordinatorData
+) -> bool:
+    """Return True when burr health is at or below threshold (including 0.0% at >= 250 h)."""
+    cloud_health = data.device_status.get("discHealth")
+    cloud_usage = data.device_status.get("discUsageTime")
+    if (
+        isinstance(cloud_health, (int, float))
+        and not isinstance(cloud_health, bool)
+        and (
+            float(cloud_health) > 0
+            or (
+                isinstance(cloud_usage, (int, float))
+                and not isinstance(cloud_usage, bool)
+                and float(cloud_usage) > 0
+                and data.local_db is None
+            )
+        )
+    ):
+        return float(cloud_health) <= coord.burr_health_threshold
+    if data.local_db is not None and data.local_db.disc_health_pct is not None:
+        return float(data.local_db.disc_health_pct) <= coord.burr_health_threshold
+    return False
+
+
 @dataclass(frozen=True, kw_only=True)
 class E64WsBinarySensorDescription(BinarySensorEntityDescription):
     """Binary sensor description for Mahlkönig E64 WS."""
@@ -189,16 +214,7 @@ BINARY_SENSORS: tuple[E64WsBinarySensorDescription, ...] = (
         translation_key="burr_replacement_due",
         device_class=BinarySensorDeviceClass.PROBLEM,
         requires_cloud_or_local_wss=True,
-        value_fn=lambda c, d: (
-            (0 < float(d.device_status["discHealth"]) <= c.burr_health_threshold)
-            if isinstance(d.device_status.get("discHealth"), (int, float))
-            and float(d.device_status["discHealth"]) > 0
-            else (
-                (0 < float(d.local_db.disc_health_pct) <= c.burr_health_threshold)
-                if d.local_db is not None and d.local_db.disc_health_pct is not None
-                else False
-            )
-        ),
+        value_fn=_is_burr_replacement_due,
     ),
     E64WsBinarySensorDescription(
         key="last_grind_successful",

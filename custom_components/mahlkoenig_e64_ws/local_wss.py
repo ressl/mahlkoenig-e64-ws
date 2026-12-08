@@ -22,7 +22,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
-import html as html_lib
+from html.parser import HTMLParser
+import ipaddress
 import json
 import logging
 import re
@@ -67,12 +68,15 @@ _BEARER_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 _TOKEN_QUERY_RE = re.compile(r"(?i)([?&](?:token|access_token)=)[^\s'\"#]+")
 _AUTH_HEADER_RE = re.compile(r"""(?i)(\bauthorization\b["']?\s*[:=]\s*["']?)([^\r\n,;{}"']+)""")
 _COOKIE_RE = re.compile(r"(?i)(\bPHPSESSID=)[^\s;,'\"#]+")
-_TD_RE = re.compile(r"<td\b[^>]*>(.*?)</td>", re.IGNORECASE | re.DOTALL)
-_TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
 _FW_VER_RE = re.compile(r"V(\d{2})\.(\d{2})\s+build\s+#(\d{1,4})", re.IGNORECASE)
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
+_VERSION_HTML_MAX_CHARS = 16 * 1024
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+_RESERVED_DEV_ACTION_KEYS = frozenset(
+    {"actiontype", "type", "msgid", "refid", "authorization", "token", "sessionid"}
+)
+_AUTH_DENIED_MARKERS = ("wrong password", "access denied", "unauthorized", "invalid password", "not logged")
 
 
 class LocalWssError(Exception):
@@ -98,20 +102,57 @@ def redact_secret(value: object, secret: str = "") -> str:
     return _BEARER_RE.sub(f"Bearer {_REDACTED}", text)
 
 
+class _VersionTableParser(HTMLParser):
+    """Linear-time O(n) HTML table parser for `/includeVersionInfo.php` (zero regex backtracking)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self._curr_row: list[str] | None = None
+        self._curr_cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low == "tr":
+            if self._curr_row:
+                self.rows.append(self._curr_row)
+            self._curr_row = []
+            self._curr_cell = None
+        elif low in ("td", "th"):
+            if self._curr_row is None:
+                self._curr_row = []
+            self._curr_cell = []
+        elif low == "br" and self._curr_cell is not None:
+            self._curr_cell.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if low in ("td", "th") and self._curr_cell is not None:
+            text = "".join(self._curr_cell).replace("\x00", "")
+            text = " ".join(text.split())
+            if self._curr_row is not None:
+                self._curr_row.append(text)
+            self._curr_cell = None
+        elif low == "tr" and self._curr_row is not None:
+            if self._curr_cell is not None:
+                text = " ".join("".join(self._curr_cell).replace("\x00", "").split())
+                self._curr_row.append(text)
+                self._curr_cell = None
+            if self._curr_row:
+                self.rows.append(self._curr_row)
+            self._curr_row = None
+
+    def handle_data(self, data: str) -> None:
+        if self._curr_cell is not None:
+            self._curr_cell.append(data)
+
+
 def parse_version_info_html(raw_html: str) -> dict[str, Any]:
     """Parse `/includeVersionInfo.php` into structured firmware/board/rootfs metadata."""
-    rows: list[list[str]] = []
-    for tr_body in _TR_RE.findall(raw_html or ""):
-        cells = []
-        for td_body in _TD_RE.findall(tr_body):
-            # Replace <br> with space before stripping tags
-            cleaned = re.sub(r"<br\s*/?>", " ", td_body, flags=re.IGNORECASE)
-            cleaned = _TAG_RE.sub("", cleaned)
-            cleaned = html_lib.unescape(cleaned).replace("\x00", "")
-            cleaned = re.sub(r"\s+", " ", cleaned).strip()
-            cells.append(cleaned)
-        if cells:
-            rows.append(cells)
+    parser = _VersionTableParser()
+    parser.feed((raw_html or "")[:_VERSION_HTML_MAX_CHARS])
+    parser.close()
+    rows = parser.rows
 
     result: dict[str, Any] = {}
     for idx in range(len(rows) - 1):
@@ -167,13 +208,60 @@ class LocalWssSnapshot:
 
 
 def sanitize_local_host(raw_host: str) -> str:
-    """Strip accidental URL schemes, paths, or whitespace from a grinder host/IP."""
+    """Strip accidental URL schemes, paths, ports, or whitespace and reject unsafe host strings."""
     host = raw_host.strip()
     for prefix in ("https://", "http://", "wss://", "ws://"):
         if host.lower().startswith(prefix):
             host = host[len(prefix) :]
             break
-    host = host.split("/", 1)[0].strip()
+    for sep in ("/", "?", "#"):
+        host = host.split(sep, 1)[0]
+    host = host.strip()
+    if not host or "@" in host or any(ch.isspace() for ch in host):
+        return ""
+
+    # Bracketed IPv6 e.g. "[fe80::1]:443" -> "fe80::1"
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return ""
+        inner = host[1:end]
+        try:
+            ipaddress.ip_address(inner)
+            return inner
+        except ValueError:
+            return ""
+
+    # Bare IPv6 address (contains multiple colons)
+    if host.count(":") > 1:
+        try:
+            ipaddress.ip_address(host)
+            return host
+        except ValueError:
+            return ""
+
+    # Strip optional ":port" on IPv4 or hostname
+    if ":" in host:
+        maybe_host, maybe_port = host.rsplit(":", 1)
+        if maybe_port.isdigit():
+            host = maybe_host
+        else:
+            return ""
+
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    if _HOSTNAME_RE.match(host):
+        return host
+    return ""
+
+
+def _url_host(host: str) -> str:
+    """Format a sanitized host for URL interpolation (brackets IPv6 literals)."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
     return host
 
 
@@ -220,6 +308,13 @@ class E64WsLocalWssClient:
         self._token_ts: float = 0.0
         self._rest_ts: float = 0.0
         self._msg_id: int = 1
+        self._auth_lock = asyncio.Lock()
+
+    def _base_https(self, path: str) -> str:
+        return f"https://{_url_host(self.host)}{path}"
+
+    def _base_wss(self, token: str) -> str:
+        return f"wss://{_url_host(self.host)}:{self.wss_port}/?token={token}"
 
     def _ssl_param(self) -> ssl.SSLContext | bool:
         if self._ssl_context is not None:
@@ -238,29 +333,42 @@ class E64WsLocalWssClient:
         self._msg_id += 1
         return mid
 
-    async def async_login(self) -> str:
-        """Authenticate with Owner credentials at POST https://<host>/rest_api/login."""
+    async def _async_login_unlocked(self) -> str:
+        """Internal login routine; callers should hold `self._auth_lock`."""
         if not self._password:
             raise LocalWssAuthError(
                 "An Owner password must be set on the E64 WS to use local WSS telemetry"
             )
-        url = f"https://{self.host}{LOCAL_LOGIN_PATH}"
+        url = self._base_https(LOCAL_LOGIN_PATH)
         payload = {"userRole": self.role, "password": self._password}
         try:
             async with self._session.post(
                 url,
                 json=payload,
                 ssl=self._ssl_param(),
+                allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=self._timeout_s),
             ) as resp:
-                if resp.status in (400, 401, 403):
+                if resp.status in (401, 403):
                     detail = await resp.text()
                     raise LocalWssAuthError(
                         redact_secret(
                             f"Local grinder login rejected (HTTP {resp.status}): {detail[:160]}"
                         )
                     )
-                if resp.status >= 400:
+                if resp.status == 400:
+                    detail = await resp.text()
+                    low = detail.lower()
+                    if not low.strip() or any(m in low for m in _AUTH_DENIED_MARKERS):
+                        raise LocalWssAuthError(
+                            redact_secret(
+                                f"Local grinder login rejected (HTTP 400): {detail[:160]}"
+                            )
+                        )
+                    raise LocalWssError(
+                        redact_secret(f"Local grinder login error (HTTP 400): {detail[:160]}")
+                    )
+                if resp.status >= 300:
                     raise LocalWssError(f"Local grinder login failed (HTTP {resp.status})")
                 phpsessid = _extract_phpsessid(resp)
                 auth_header = (
@@ -306,19 +414,26 @@ class E64WsLocalWssClient:
         self._rest_ts = now
         return token
 
+    async def async_login(self) -> str:
+        """Authenticate with Owner credentials at POST https://<host>/rest_api/login."""
+        async with self._auth_lock:
+            return await self._async_login_unlocked()
+
     async def _async_ensure_token(self) -> str:
         # WSS token TTL is 300 s (extended by commands); refresh proactively after 250 s idle
-        if not self._token or (time.monotonic() - self._token_ts) > 250:
-            return await self.async_login()
-        return self._token
+        if self._token and (time.monotonic() - self._token_ts) <= 250:
+            return self._token
+        async with self._auth_lock:
+            if self._token and (time.monotonic() - self._token_ts) <= 250:
+                return self._token
+            return await self._async_login_unlocked()
 
     async def _async_ensure_rest_headers(self) -> dict[str, str]:
         # PHP session TTL is 600 s; refresh proactively after 500 s idle
-        if (
-            not self._session_cookie
-            or (time.monotonic() - self._rest_ts) > 500
-        ):
-            await self.async_login()
+        if not self._session_cookie or (time.monotonic() - self._rest_ts) > 500:
+            async with self._auth_lock:
+                if not self._session_cookie or (time.monotonic() - self._rest_ts) > 500:
+                    await self._async_login_unlocked()
         headers: dict[str, str] = {}
         if self._session_cookie:
             headers["Cookie"] = f"PHPSESSID={self._session_cookie}"
@@ -338,11 +453,12 @@ class E64WsLocalWssClient:
         headers: dict[str, str] = {}
         if require_auth:
             headers.update(await self._async_ensure_rest_headers())
-        url = f"https://{self.host}{path}"
+        url = self._base_https(path)
         token = self._token or ""
         req_kwargs: dict[str, Any] = {
             "headers": headers,
             "ssl": self._ssl_param(),
+            "allow_redirects": False,
             "timeout": aiohttp.ClientTimeout(total=max(self._timeout_s, 25.0)),
         }
         if data is not None:
@@ -354,9 +470,16 @@ class E64WsLocalWssClient:
         try:
             async with self._session.request(method.upper(), url, **req_kwargs) as resp:
                 if require_auth and resp.status in (400, 401, 403):
-                    if retry_auth:
-                        self._token = None
-                        self._session_cookie = None
+                    is_auth_denied = resp.status in (401, 403)
+                    if resp.status == 400:
+                        err_body = (await resp.text()).lower()
+                        is_auth_denied = not err_body.strip() or any(
+                            m in err_body for m in _AUTH_DENIED_MARKERS
+                        )
+                    if is_auth_denied and retry_auth:
+                        async with self._auth_lock:
+                            self._token = None
+                            self._session_cookie = None
                         return await self._async_https_request_bytes(
                             method,
                             path,
@@ -366,7 +489,7 @@ class E64WsLocalWssClient:
                             retry_auth=False,
                         )
                     raise LocalWssError(f"Local REST {path} denied (HTTP {resp.status})")
-                if resp.status >= 400:
+                if resp.status >= 300:
                     raise LocalWssError(f"Local REST {path} failed (HTTP {resp.status})")
 
                 chunks: list[bytes] = []
@@ -504,12 +627,10 @@ class E64WsLocalWssClient:
             )
         if image_bytes.startswith(_PNG_MAGIC):
             content_type = "image/png"
-            safe_name = filename if filename.lower().endswith(".png") else "splash.png"
+            safe_name = "splash.png"
         elif image_bytes.startswith(_JPEG_MAGIC):
             content_type = "image/jpeg"
-            safe_name = (
-                filename if filename.lower().endswith((".jpg", ".jpeg")) else "splash.jpg"
-            )
+            safe_name = "splash.jpg"
         else:
             raise ValueError("Splash screen image must be a valid PNG or JPEG file")
 
@@ -603,12 +724,14 @@ class E64WsLocalWssClient:
         action_data: dict[str, Any],
         *,
         retry_auth: bool = True,
+        close_after_send_ok: bool = False,
     ) -> dict[str, Any]:
-        """Send a validated GrinderAction payload over WSS :9997."""
+        """Send a validated GrinderAction payload over WSS :9997 (never resends after send)."""
         token = await self._async_ensure_token()
-        url = f"wss://{self.host}:{self.wss_port}/?token={token}"
+        url = self._base_wss(token)
         msg_id = self._next_msg_id()
         payload = {"type": "GrinderAction", "data": action_data, "msgId": msg_id}
+        sent = False
         try:
             async with self._session.ws_connect(
                 url,
@@ -617,6 +740,7 @@ class E64WsLocalWssClient:
                 heartbeat=15.0,
                 compress=0,
             ) as ws:
+                sent = True
                 parsed = await self._async_ws_send_and_recv(
                     ws,
                     payload,
@@ -626,16 +750,33 @@ class E64WsLocalWssClient:
                 )
                 if parsed is not None:
                     return parsed
-                if retry_auth:
-                    self._token = None
-                    return await self._async_send_grinder_action_raw(
-                        action_data, retry_auth=False
-                    )
+                if close_after_send_ok:
+                    return {
+                        "type": "GrinderActionResult",
+                        "status": "sent_connection_closed",
+                        "actionType": action_data.get("actionType"),
+                    }
                 raise LocalWssError(
-                    f"Grinder closed WSS connection on GrinderAction ({action_data.get('actionType')}, code={ws.close_code})"
+                    f"Grinder closed WSS connection after sending GrinderAction "
+                    f"({action_data.get('actionType')}, code={ws.close_code}); not retrying"
                 )
         except LocalWssError:
             raise
+        except aiohttp.WSServerHandshakeError as err:
+            if err.status in (401, 403):
+                self._token = None
+                if retry_auth and not sent:
+                    return await self._async_send_grinder_action_raw(
+                        action_data,
+                        retry_auth=False,
+                        close_after_send_ok=close_after_send_ok,
+                    )
+            raise LocalWssError(
+                redact_secret(
+                    f"Local WSS GrinderAction handshake failed for {self.host}:{self.wss_port}: {err}",
+                    token,
+                )
+            ) from None
         except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
             raise LocalWssCertificateError(
                 redact_secret(
@@ -660,7 +801,10 @@ class E64WsLocalWssClient:
 
     async def async_reset_esp(self) -> dict[str, Any]:
         """Trigger stock-firmware ESP Wi-Fi co-processor reset (`GrinderAction/EspReset`)."""
-        return await self._async_send_grinder_action_raw({"actionType": "EspReset"})
+        return await self._async_send_grinder_action_raw(
+            {"actionType": "EspReset"},
+            close_after_send_ok=True,
+        )
 
     async def async_send_dev_grinder_action(
         self,
@@ -676,12 +820,24 @@ class E64WsLocalWssClient:
         if action_type not in LOCAL_DEV_GRINDER_ACTIONS:
             raise ValueError(f"Unsupported developer GrinderAction: {action_type}")
 
-        action_data: dict[str, Any] = {"actionType": action_type}
-        if extra_data:
-            action_data.update(extra_data)
+        cleaned_extra: dict[str, Any] = {}
+        if extra_data is not None:
+            if not isinstance(extra_data, dict):
+                raise ValueError("Developer GrinderAction extra_data must be a dict")
+            for k, v in extra_data.items():
+                if not isinstance(k, str) or k.lower() in _RESERVED_DEV_ACTION_KEYS:
+                    raise ValueError(f"Reserved or invalid GrinderAction key: {k!r}")
+                cleaned_extra[k] = v
+
+        # Build final payload with immutable actionType (cannot be overwritten by extra_data!)
+        action_data: dict[str, Any] = {**cleaned_extra, "actionType": action_type}
+
+        # Validate the FINAL payload dict
+        if action_data["actionType"] not in LOCAL_DEV_GRINDER_ACTIONS:
+            raise ValueError(f"Unsupported developer GrinderAction: {action_data['actionType']}")
 
         # Hard safety bounds for motorized burr distance movement (prevents burr contact!)
-        if action_type == "SetAgsaTargetDdValue":
+        if action_data["actionType"] == "SetAgsaTargetDdValue":
             raw_dum = action_data.get("targetDdValue")
             if isinstance(raw_dum, bool) or not isinstance(raw_dum, (int, float)):
                 raise ValueError("SetAgsaTargetDdValue requires integer targetDdValue (0.1 µm)")
@@ -723,7 +879,7 @@ class E64WsLocalWssClient:
             raise ValueError(f"Unsupported local read-only command: {command_type}")
 
         token = await self._async_ensure_token()
-        url = f"wss://{self.host}:{self.wss_port}/?token={token}"
+        url = self._base_wss(token)
 
         try:
             async with self._session.ws_connect(
@@ -744,6 +900,16 @@ class E64WsLocalWssClient:
                 )
         except LocalWssError:
             raise
+        except aiohttp.WSServerHandshakeError as err:
+            if err.status in (401, 403):
+                self._token = None
+                if retry_auth:
+                    return await self.async_query_command(command_type, retry_auth=False)
+            raise LocalWssError(
+                redact_secret(
+                    f"Local WSS handshake failed for {self.host}:{self.wss_port}: {err}", token
+                )
+            ) from None
         except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
             raise LocalWssCertificateError(
                 redact_secret(
@@ -770,7 +936,7 @@ class E64WsLocalWssClient:
     ) -> LocalWssSnapshot:
         """Fetch live driver state (+ machine info / optional config) over a single WSS session."""
         token = await self._async_ensure_token()
-        url = f"wss://{self.host}:{self.wss_port}/?token={token}"
+        url = self._base_wss(token)
         commands = ["RequestDriverState", "RequestNachineInfo"]
         if include_config:
             commands.append("RequestDriverConfig")
@@ -816,6 +982,19 @@ class E64WsLocalWssClient:
             snapshot.connected = False
             snapshot.last_error = str(err)
             raise
+        except aiohttp.WSServerHandshakeError as err:
+            if err.status in (401, 403):
+                self._token = None
+                if retry_auth:
+                    return await self.async_fetch_snapshot(
+                        include_config=include_config, retry_auth=False
+                    )
+            msg = redact_secret(
+                f"Local WSS handshake error on {self.host}:{self.wss_port}: {err}", token
+            )
+            snapshot.connected = False
+            snapshot.last_error = msg
+            raise LocalWssError(msg) from None
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
             if isinstance(getattr(err, "__cause__", None), ssl.SSLCertVerificationError):
                 msg = redact_secret(
@@ -847,7 +1026,7 @@ class E64WsLocalWssClient:
         whenever the grinder is not Idle or live scale weight indicates an active portafilter/grind).
         """
         token = await self._async_ensure_token()
-        url = f"wss://{self.host}:{self.wss_port}/?token={token}"
+        url = self._base_wss(token)
         idle_delay = max(1.0, float(idle_interval_s))
         active_delay = max(0.25, min(idle_delay, float(active_interval_s)))
 
@@ -939,6 +1118,15 @@ class E64WsLocalWssClient:
                             )
         except LocalWssError:
             raise
+        except aiohttp.WSServerHandshakeError as err:
+            if err.status in (401, 403):
+                self._token = None
+            raise LocalWssError(
+                redact_secret(
+                    f"Local WSS stream handshake failed for {self.host}:{self.wss_port}: {err}",
+                    token,
+                )
+            ) from None
         except (aiohttp.ClientConnectorCertificateError, ssl.SSLCertVerificationError) as err:
             raise LocalWssCertificateError(
                 redact_secret(

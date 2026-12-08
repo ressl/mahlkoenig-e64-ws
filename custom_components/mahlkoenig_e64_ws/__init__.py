@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import ssl
 
+import aiohttp
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
@@ -14,7 +15,10 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
@@ -204,7 +208,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
                     translation_placeholders={"host": local_host},
                 ) from err
             verify_local_ssl = True
-            local_session = async_get_clientsession(hass)
         elif not verify_local_ssl:
             ir.async_delete_issue(hass, DOMAIN, _cert_expiring_issue_id(entry))
             _LOGGER.warning(
@@ -222,11 +225,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
                 translation_placeholders={"name": entry.title},
                 data={"entry_id": entry.entry_id},
             )
-            local_session = async_get_clientsession(hass)
         else:
             ir.async_delete_issue(hass, DOMAIN, _cert_expiring_issue_id(entry))
             ir.async_delete_issue(hass, DOMAIN, _unpinned_issue_id(entry))
-            local_session = async_get_clientsession(hass)
+
+        # Dedicated session with DummyCookieJar so grinder PHPSESSID cookies never enter HA's shared jar;
+        # auto_cleanup=True detaches automatically when the config entry unloads or HA stops.
+        local_session = async_create_clientsession(
+            hass,
+            cookie_jar=aiohttp.DummyCookieJar(),
+        )
 
         local_wss = E64WsLocalWssClient(
             local_session,
@@ -254,8 +262,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
         ir.async_delete_issue(hass, DOMAIN, _gbs_bind_issue_id(entry))
 
     await coordinator.async_config_entry_first_refresh()
-    await coordinator.async_start_background()
+    # Register stop callback BEFORE starting background tasks so partial startup always cleans up
     entry.async_on_unload(coordinator.async_stop_background)
+    await coordinator.async_start_background()
 
     entry.runtime_data = coordinator
     hass.data[DOMAIN].setdefault("coordinators", {})[entry.entry_id] = coordinator

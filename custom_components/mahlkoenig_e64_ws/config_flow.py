@@ -157,17 +157,44 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             ex_host = str(existing.data.get(CONF_LOCAL_HOST) or "").strip()
             ex_serial = str(existing.data.get(CONF_DEVICE_SERIAL) or "").strip()
             ex_dev_id = str(existing.data.get(CONF_DEVICE_ID) or "").strip()
-            if (serial and serial in (ex_serial, ex_dev_id)) or (ex_host and ex_host == host):
+            ex_uid = str(existing.unique_id or "").strip()
+            if (serial and serial in (ex_serial, ex_dev_id, ex_uid)) or (
+                ex_host and ex_host == host
+            ):
                 if existing.data.get(CONF_ENABLE_LOCAL_WSS) and ex_host != host:
-                    self.hass.config_entries.async_update_entry(
-                        existing,
-                        data={**existing.data, CONF_LOCAL_HOST: host},
-                    )
+                    # Guard against unauthenticated mDNS spoofing: require a pinned TLS cert
+                    # AND verify the new IP presents a matching fingerprint before repointing.
+                    pinned_pem = str(existing.data.get(CONF_LOCAL_CERTIFICATE) or "").strip()
+                    allow_update = False
+                    if pinned_pem:
+                        pinned_fps = bundle_fingerprints(pinned_pem)
+                        wss_port = int(
+                            existing.data.get(CONF_LOCAL_WSS_PORT, LOCAL_WSS_DEFAULT_PORT)
+                        )
+                        try:
+                            probed = await async_fetch_grinder_certificates(host, wss_port)
+                            allow_update = bool(probed) and all(
+                                item.info.fingerprint in pinned_fps for item in probed
+                            )
+                        except Exception:  # noqa: BLE001
+                            allow_update = False
+                        if not allow_update:
+                            _LOGGER.warning(
+                                "Ignoring Zeroconf IP change to %s for %s: TLS certificate does not match pinned fingerprint",
+                                host,
+                                existing.title,
+                            )
+                    if allow_update:
+                        self.hass.config_entries.async_update_entry(
+                            existing,
+                            data={**existing.data, CONF_LOCAL_HOST: host},
+                        )
+                        self.hass.config_entries.async_schedule_reload(existing.entry_id)
                 return self.async_abort(reason="already_configured")
 
         unique = serial or host
         await self.async_set_unique_id(unique)
-        self._abort_if_unique_id_configured(updates={CONF_LOCAL_HOST: host})
+        self._abort_if_unique_id_configured()
 
         self._discovered_host = host
         self._discovered_serial = serial

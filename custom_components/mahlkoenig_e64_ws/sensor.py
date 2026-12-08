@@ -91,21 +91,41 @@ def _best_motor_temp(data: E64WsCoordinatorData) -> float | None:
 
 
 def _best_motor_on_hours(data: E64WsCoordinatorData) -> float | None:
-    """Prefer positive Sync Cloud motorOnTime, falling back to Local DB total grind hours."""
+    """Monotonic motor runtime (hours) across Sync Cloud motorOnTime and Local DB total grind time."""
     cloud_s = data.device_status.get("motorOnTime")
-    if isinstance(cloud_s, (int, float)) and not isinstance(cloud_s, bool) and float(cloud_s) > 0:
-        return _seconds_to_hours(cloud_s)
-    if data.local_db is not None and data.local_db.total_grind_time_s > 0:
-        return round(data.local_db.total_grind_time_s / 3600.0, 2)
+    cloud_valid = (
+        float(cloud_s)
+        if isinstance(cloud_s, (int, float)) and not isinstance(cloud_s, bool) and float(cloud_s) > 0
+        else None
+    )
+    local_valid = (
+        float(data.local_db.total_grind_time_s)
+        if data.local_db is not None and data.local_db.total_grind_time_s > 0
+        else None
+    )
+    if cloud_valid is not None and local_valid is not None:
+        return round(max(cloud_valid, local_valid) / 3600.0, 2)
+    if local_valid is not None:
+        return round(local_valid / 3600.0, 2)
+    if cloud_valid is not None:
+        return _seconds_to_hours(cloud_valid)
     return _seconds_to_hours(cloud_s)
 
 
 def _best_total_grinds(data: E64WsCoordinatorData) -> int | None:
-    """Prefer exact local SQLite grind count when available, else Cloud quick-stats."""
-    if data.local_db is not None:
-        return data.local_db.total_grinds
-    val = data.quick_stats.get("totalGrinds")
-    return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
+    """Monotonic total grinds across Local SQLite DB and Cloud quick-stats (avoids TOTAL_INCREASING dips)."""
+    local_cnt = data.local_db.total_grinds if data.local_db is not None else None
+    raw_cloud = data.quick_stats.get("totalGrinds")
+    cloud_cnt = (
+        int(raw_cloud)
+        if isinstance(raw_cloud, (int, float)) and not isinstance(raw_cloud, bool)
+        else None
+    )
+    if local_cnt is not None and cloud_cnt is not None:
+        return max(local_cnt, cloud_cnt)
+    if local_cnt is not None:
+        return local_cnt
+    return cloud_cnt
 
 
 def _best_recipe_index(data: E64WsCoordinatorData) -> int | None:
