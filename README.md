@@ -11,7 +11,7 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 
 ![Mahlkönig E64 WS Overview Cockpit and Closed-Loop MARO Grind-by-Sync](docs/images/grinder-cockpit-and-gbs.png)
 
-> **Community Project:** Unofficial integration, not affiliated with or supported by Mahlkönig or the Hemro Group. All core features work strictly with unmodified stock firmware.
+> **Community Project:** Created and maintained by **Robert Ressl** ([ressl.ch](https://ressl.ch)). Unofficial integration, not affiliated with or supported by Mahlkönig or the Hemro Group. All core features work strictly with unmodified stock firmware.
 
 ---
 
@@ -133,3 +133,15 @@ uv run ruff check custom_components tests
 uv run pytest tests/ -v --cov=custom_components/mahlkoenig_e64_ws
 node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-cards.js
 ```
+
+---
+
+## Author & License
+
+Created and maintained by **Robert Ressl** ([ressl.ch](https://ressl.ch) · [@ressl](https://github.com/ressl)).
+
+Licensed under the [MIT License](LICENSE).
+
+## Disclaimer
+
+This is an unofficial community integration and is not affiliated with, endorsed by, or supported by Mahlkönig or the Hemro Group.
