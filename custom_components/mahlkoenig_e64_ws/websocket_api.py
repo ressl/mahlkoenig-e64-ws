@@ -188,14 +188,16 @@ def ws_get_overview(
                     else ("local_db_estimate" if ldb is not None else "sync_cloud")
                 ),
                 "disc_usage_hours": (
-                    round(d.device_status["discUsageTime"] / 3600.0, 1)
-                    if isinstance(d.device_status.get("discUsageTime"), (int, float))
+                    round(d.device_status["discUsageTime"] / 3600.0, 2)
+                    if isinstance(d.device_status.get("discHealth"), (int, float))
+                    and float(d.device_status["discHealth"]) > 0
+                    and isinstance(d.device_status.get("discUsageTime"), (int, float))
                     and float(d.device_status["discUsageTime"]) > 0
                     else (
                         round(ldb.disc_usage_s / 3600.0, 2)
                         if ldb is not None and ldb.disc_usage_s > 0
                         else (
-                            round(d.device_status["discUsageTime"] / 3600.0, 1)
+                            round(d.device_status["discUsageTime"] / 3600.0, 2)
                             if isinstance(d.device_status.get("discUsageTime"), (int, float))
                             else None
                         )

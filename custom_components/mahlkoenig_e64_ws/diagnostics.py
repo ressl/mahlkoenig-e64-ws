@@ -145,8 +145,26 @@ async def async_get_config_entry_diagnostics(
             "active_error_count": data.active_error_count if data else 0,
             "hardware_fault_count": len(data.hardware_faults) if data else 0,
             "standby": status.get("standbyActive"),
-            "disc_health_pct": status.get("discHealth"),
-            "motor_temp_c": status.get("motorTemperature"),
+            "disc_health_pct": (
+                status.get("discHealth")
+                if isinstance(status.get("discHealth"), (int, float))
+                and not isinstance(status.get("discHealth"), bool)
+                and float(status["discHealth"]) > 0
+                else (
+                    data.local_db.disc_health_pct
+                    if data and data.local_db is not None
+                    else status.get("discHealth")
+                )
+            ),
+            "motor_temp_c": (
+                round(float(driver_data["ntc1TempDegC"]), 1)
+                if data
+                and data.local_wss.connected
+                and isinstance(driver_data.get("ntc1TempDegC"), (int, float))
+                and not isinstance(driver_data.get("ntc1TempDegC"), bool)
+                and -20.0 < float(driver_data["ntc1TempDegC"]) < 150.0
+                else status.get("motorTemperature")
+            ),
             "local_wss_live_dd_um": data.local_wss.live_dd_um if data else None,
             "local_wss_grind_state": driver_data.get("grindState"),
             "local_wss_agsa_status": driver_data.get("agsaStatus"),

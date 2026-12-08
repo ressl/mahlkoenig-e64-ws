@@ -107,7 +107,7 @@ def parse_version_info_html(raw_html: str) -> dict[str, Any]:
             # Replace <br> with space before stripping tags
             cleaned = re.sub(r"<br\s*/?>", " ", td_body, flags=re.IGNORECASE)
             cleaned = _TAG_RE.sub("", cleaned)
-            cleaned = html_lib.unescape(cleaned)
+            cleaned = html_lib.unescape(cleaned).replace("\x00", "")
             cleaned = re.sub(r"\s+", " ", cleaned).strip()
             cells.append(cleaned)
         if cells:

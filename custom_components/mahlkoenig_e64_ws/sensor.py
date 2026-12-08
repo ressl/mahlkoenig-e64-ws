@@ -204,13 +204,18 @@ def _best_disc_health(data: E64WsCoordinatorData) -> float | int | None:
 
 
 def _best_disc_usage_hours(data: E64WsCoordinatorData) -> float | None:
-    """Prefer positive Sync Cloud discUsageTime, falling back to Local DB grind duration."""
+    """Prefer Sync Cloud discUsageTime when Cloud discHealth is active, else Local DB grind duration."""
+    cloud_health = data.device_status.get("discHealth")
     cloud_s = data.device_status.get("discUsageTime")
-    if (
-        isinstance(cloud_s, (int, float))
+    uses_cloud = (
+        isinstance(cloud_health, (int, float))
+        and not isinstance(cloud_health, bool)
+        and float(cloud_health) > 0
+        and isinstance(cloud_s, (int, float))
         and not isinstance(cloud_s, bool)
         and float(cloud_s) > 0
-    ):
+    )
+    if uses_cloud:
         return _seconds_to_hours(cloud_s)
     if data.local_db is not None and data.local_db.disc_usage_s > 0:
         return round(data.local_db.disc_usage_s / 3600.0, 2)
@@ -426,6 +431,7 @@ SENSORS: tuple[E64WsSensorDescription, ...] = (
         translation_key="local_gbs_state",
         icon="mdi:sync",
         entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         requires_local_wss=True,
         value_fn=lambda d: (
             str(_wss_driver_data(d)["gbsState"])

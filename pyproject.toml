@@ -1,6 +1,6 @@
 [project]
 name = "mahlkoenig-e64-ws-ha"
-version = "1.2.0"
+version = "1.2.1"
 description = "Home Assistant custom integration & Lovelace dashboard for Mahlkönig E64 WS espresso grinders (Sync Cloud, Local Grind-by-Sync M2M & Local WSS)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -87,7 +87,7 @@ SAMPLE_VERSION_HTML = """
   <tr><td>FW VERSION</td><td>S/N</td><td></td></tr>
   <tr><td>V01.16 build #24 from 06.08.2026 (custom)</td><td>3BFC59</td><td></td></tr>
   <tr><td>BOARD REVISION</td><td></td><td></td></tr>
-  <tr><td>HEM-HSG-HMI-P01 .300 </td><td></td><td></td></tr>
+  <tr><td>HEM-HSG-HMI-P01\x00.300\x00 </td><td></td><td></td></tr>
   <tr><td colspan="3">RootFS Version</td></tr>
   <tr><td colspan="3">HEM-HSG.140-git-g273ab65 <br>Tue, 23 Jun 2026 11:02:11 +0000 custom</td></tr>
 </table>
@@ -218,7 +218,7 @@ def _build_sample_sqlite_bytes(*, wal_header: bool = True, active_alert: bool = 
         [
             (1, "uuid-old", "2026-11-20T08:00:00Z", 1, 1, 0, 980, 7200, 0, 18100, 1, 3, 1, None),
             (2, "uuid-today", now_iso, 1, 1, 0, 1050, 7561, 100, 17711, 1, 3, 1, None),
-            (3, "uuid-empty-ts", "", 1, 1, 0, 1045, 7400, 0, 18020, 1, 3, 1, None),
+            (3, b"uuid-empty-ts", "", 1, 1, 0, 1045, 7400, 0, 18020, 1, 3, 1, None),
         ],
     )
     cur.executemany(
@@ -704,7 +704,7 @@ async def test_local_only_full_parity_entities_services_ws_and_privacy(
         assert hass.states.get("sensor.local_e64_ws_grinds_today").state == "1"
         assert hass.states.get("sensor.local_e64_ws_gbs_predicted_grind_setting").state == "104.5"
         assert hass.states.get("sensor.local_e64_ws_agsa_motor_status").state == "Normal"
-        assert hass.states.get("sensor.local_e64_ws_local_gbs_state").state == "Idle"
+        assert hass.states.get("sensor.local_e64_ws_local_gbs_state") is None  # disabled by default
         assert hass.states.get("sensor.local_e64_ws_last_grind_failure").state == "None"
         assert hass.states.get("sensor.local_e64_ws_wi_fi_signal_strength").state == "-53"
         assert hass.states.get("sensor.local_e64_ws_last_load_cell_calibration").state == "2026-08-18"

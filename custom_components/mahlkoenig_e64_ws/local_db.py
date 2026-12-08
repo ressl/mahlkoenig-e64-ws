@@ -77,12 +77,28 @@ def _is_sensitive_setting_key(key: str) -> bool:
     return any(frag in low for frag in _SENSITIVE_SETTING_FRAGMENTS)
 
 
+def _decode_text(raw: Any) -> str | None:
+    """Decode SQLite TEXT or BLOB (UTF-8 bytes) columns cleanly without b'...' reprs or NULs."""
+    if raw is None:
+        return None
+    if isinstance(raw, memoryview):
+        raw = raw.tobytes()
+    if isinstance(raw, (bytes, bytearray)):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    text = text.replace("\x00", "").strip()
+    return text or None
+
+
 def _decode_setting_value(raw: Any) -> Any:
+    if isinstance(raw, memoryview):
+        raw = raw.tobytes()
     if isinstance(raw, (bytes, bytearray)):
         raw = raw.decode("utf-8", errors="replace")
     if not isinstance(raw, str):
         return raw
-    text = raw.strip()
+    text = raw.replace("\x00", "").strip()
     if text.lower() == "true":
         return True
     if text.lower() == "false":
@@ -199,7 +215,7 @@ def parse_local_database_bytes(
         # ── 1. Settings (strictly non-sensitive keys only) ───────────────────
         if _table_exists(cur, "settings"):
             for row in cur.execute("SELECT key, value FROM settings ORDER BY key"):
-                key = str(row["key"] or "").strip()
+                key = _decode_text(row["key"])
                 if not key:
                     continue
                 if key == "Wifi.StaSsid":
@@ -282,7 +298,7 @@ def parse_local_database_bytes(
                 ORDER BY e.recipe_index ASC
                 """
             ):
-                mode_name = row["recipe_mode_name"]
+                mode_name = _decode_text(row["recipe_mode_name"])
                 amount_raw = row["recipe_amount"]
                 dose_g = (
                     _safe_float(amount_raw, 1000.0, 1)
@@ -306,8 +322,8 @@ def parse_local_database_bytes(
                         ),
                         "cloud_recipe_id": cpr_id if cpr_id and cpr_id > 0 else None,
                         "mode": mode_name,
-                        "type": row["recipe_type_name"],
-                        "icon": row["recipe_icon_name"],
+                        "type": _decode_text(row["recipe_type_name"]),
+                        "icon": _decode_text(row["recipe_icon_name"]),
                         "dose_target_g": dose_g,
                         "grind_time_target_s": time_s,
                         "coarseness_um": _safe_int(row["recipe_coarseness"]),
@@ -362,7 +378,7 @@ def parse_local_database_bytes(
                     "ORDER BY event_id DESC LIMIT 1"
                 ).fetchone()
                 if rrow and rrow["event_date_time"]:
-                    disc_reset_ts = str(rrow["event_date_time"])
+                    disc_reset_ts = _decode_text(rrow["event_date_time"])
             if disc_reset_ts:
                 d_row = cur.execute(
                     "SELECT COALESCE(SUM(CASE WHEN grind_duration > 0 THEN grind_duration ELSE 0 END), 0) "
@@ -391,8 +407,8 @@ def parse_local_database_bytes(
                 ):
                     bdict = {
                         "brew_id": _safe_int(brow["brew_id"]),
-                        "brew_uuid": str(brow["brew_uuid"] or ""),
-                        "brew_group": str(brow["brew_group"] or ""),
+                        "brew_uuid": _decode_text(brow["brew_uuid"]) or "",
+                        "brew_group": _decode_text(brow["brew_group"]) or "",
                         "valid": bool(brow["brew_validity"]),
                         "duration_s": _safe_float(brow["brew_duration"], 1000.0, 1),
                         "volume_ml": _safe_float(brow["brew_volume"], 1000.0, 1),
@@ -455,7 +471,7 @@ def parse_local_database_bytes(
                 "SELECT grind_date_time, grind_weight FROM grind_log "
                 "WHERE grind_date_time IS NOT NULL AND grind_date_time != ''"
             ):
-                ts = parse_timestamp(trow["grind_date_time"])
+                ts = parse_timestamp(_decode_text(trow["grind_date_time"]))
                 if ts is not None and dt_util.as_local(ts).date() == today_local:
                     today_count += 1
                     w = trow["grind_weight"]
@@ -481,7 +497,7 @@ def parse_local_database_bytes(
                 (recent_limit,),
             ):
                 gid = _safe_int(row["grind_id"])
-                mode_name = row["recipe_mode_name"]
+                mode_name = _decode_text(row["recipe_mode_name"])
                 amount_raw = row["recipe_amount"]
                 dose_g = _safe_float(row["grind_weight"], 1000.0, 2)
                 dose_target_g = (
@@ -493,7 +509,7 @@ def parse_local_database_bytes(
                 ddd_um = _safe_float(row["grind_ddd"], 10.0, 1)
                 ddd_target = _safe_int(row["recipe_coarseness"])
                 cpr_id = _safe_int(row["recipe_cpr_id"])
-                raw_dt = str(row["grind_date_time"] or "").strip() or None
+                raw_dt = _decode_text(row["grind_date_time"])
                 linked_brew = brew_by_grind_id.get(gid) if gid is not None else None
                 brew_ratio = None
                 if linked_brew and linked_brew.get("mass_g") and dose_g and dose_g > 0:
@@ -503,13 +519,13 @@ def parse_local_database_bytes(
                     {
                         "source": "local_db",
                         "grind_id": gid,
-                        "event_uuid": str(row["grind_uuid"] or "").strip() or None,
+                        "event_uuid": _decode_text(row["grind_uuid"]),
                         "timestamp": raw_dt,
                         "recipe_index": _safe_int(row["recipe_index"]),
                         "cloud_recipe_id": cpr_id if cpr_id and cpr_id > 0 else None,
                         "recipe_mode": mode_name,
-                        "recipe_type": row["recipe_type_name"],
-                        "trigger_mode": row["grind_trigger_name"],
+                        "recipe_type": _decode_text(row["recipe_type_name"]),
+                        "trigger_mode": _decode_text(row["grind_trigger_name"]),
                         "grind_setting_um": ddd_um,
                         "grind_setting_target_um": ddd_target,
                         "grind_setting_deviation_um": (
@@ -583,9 +599,9 @@ def parse_local_database_bytes(
                 is_active = bool(aid is not None and aid in active_latest_ids)
                 entry = {
                     "alert_id": aid,
-                    "alert_type": str(arow["alert_type_name"] or "Unknown"),
-                    "timestamp": str(arow["alert_date_time"] or "").strip() or None,
-                    "details": arow["alert_details"],
+                    "alert_type": _decode_text(arow["alert_type_name"]) or "Unknown",
+                    "timestamp": _decode_text(arow["alert_date_time"]),
+                    "details": _decode_text(arow["alert_details"]),
                     "raised": active_flag,
                     "related_id": _safe_int(arow["alert_related_id"]),
                     "active": is_active,
@@ -615,9 +631,9 @@ def parse_local_database_bytes(
                 snap.service_events.append(
                     {
                         "event_id": _safe_int(erow["event_id"]),
-                        "event_type": str(erow["event_type_name"] or "Unknown"),
-                        "timestamp": str(erow["event_date_time"] or "").strip() or None,
-                        "details": erow["event_details"],
+                        "event_type": _decode_text(erow["event_type_name"]) or "Unknown",
+                        "timestamp": _decode_text(erow["event_date_time"]),
+                        "details": _decode_text(erow["event_details"]),
                     }
                 )
 
