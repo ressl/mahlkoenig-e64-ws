@@ -89,18 +89,17 @@ works with stock firmware. You can combine three connection paths.
 
 ## Dashboards & Automation Blueprints
 
-- **Dashboards ([`dashboards/`](dashboards/)):**
+- **Dashboards ([`dashboards/`](https://github.com/ressl/mahlkoenig-e64-ws/tree/main/dashboards)):**
   - [`dashboards/mahlkoenig_e64_ws_dashboard.yaml`](dashboards/mahlkoenig_e64_ws_dashboard.yaml) — 3-view dedicated Mahlkönig E64 WS Dashboard
   - [`dashboards/coffee_bar_maro_e64_dashboard.yaml`](dashboards/coffee_bar_maro_e64_dashboard.yaml) — 4-view Combined Espresso Bar Dashboard (**MARO Model 1 + Mahlkönig E64 WS**)
-- **Blueprints ([`blueprints/automation/mahlkoenig_e64_ws/`](blueprints/automation/mahlkoenig_e64_ws/)):**
+- **Blueprints ([`blueprints/automation/mahlkoenig_e64_ws/`](https://github.com/ressl/mahlkoenig-e64-ws/tree/main/blueprints/automation/mahlkoenig_e64_ws)):**
   - [`maro_model_1_gbs_sync.yaml`](blueprints/automation/mahlkoenig_e64_ws/maro_model_1_gbs_sync.yaml) — Forward MARO Model 1 shots to E64 WS GbS with optional push notifications
   - [`generic_scale_or_machine_gbs_sync.yaml`](blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml) — Bridge any HA espresso machine or Bluetooth smart scale to E64 WS GbS (100 % local)
   - [`burr_health_and_error_alert.yaml`](blueprints/automation/mahlkoenig_e64_ws/burr_health_and_error_alert.yaml) — Push alerts for burr replacement threshold or active grinder errors (local or Cloud)
 
 ---
 
-<details>
-<summary><strong>Services, Events & Lovelace Card Reference</strong></summary>
+## Services, events and dashboard cards
 
 ### Lovelace Custom Cards
 - `custom:mahlkoenig-e64-ws-overview-card` — Micrometer burr dial, live scale/dose, GbS prediction, local/cloud burr health bar, Wi-Fi RSSI, motor temp & 3-path connection pills
@@ -132,8 +131,6 @@ works with stock firmware. You can combine three connection paths.
 ### Events
 - **Native Entity:** `event.<device>_grind_event` (`grind_completed`, `gbs_grind`, `gbs_brew_started`, `gbs_shot_reported`)
 - **Bus Events:** `mahlkoenig_e64_ws_new_grind`, `mahlkoenig_e64_ws_gbs_grind`, `mahlkoenig_e64_ws_gbs_brew_start`, `mahlkoenig_e64_ws_gbs_shot_reported`
-
-</details>
 
 ---
 
