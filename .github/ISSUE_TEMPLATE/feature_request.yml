@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest an improvement to the grinder integration, cards or blueprints.
+body:
+- type: markdown
+  attributes:
+    value: This issue is public. English and German are welcome. Remove account details, device and network identifiers, pairing details,
+      tokens and full diagnostics. For a confidential report, follow the [security policy](https://github.com/ressl/mahlkoenig-e64-ws/security/policy).
+- type: textarea
+  id: goal
+  attributes:
+    label: What would you like to do?
+    description: Which dashboard, cloud, local or Grind-by-Sync task would you like to improve?
+  validations:
+    required: true
+- type: textarea
+  id: outcome
+  attributes:
+    label: What would a good result look like?
+    description: Describe the change you would notice in your workflow.
+  validations:
+    required: true
+- type: textarea
+  id: current
+  attributes:
+    label: How do you handle it today?
+    description: Describe any workaround or limitation.

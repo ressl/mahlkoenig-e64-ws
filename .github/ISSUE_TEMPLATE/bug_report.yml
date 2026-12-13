@@ -1,0 +1,33 @@
+name: Bug report
+description: Describe a problem with the grinder integration, cards or blueprints.
+body:
+- type: markdown
+  attributes:
+    value: This issue is public. English and German are welcome. Remove account details, device and network identifiers, pairing details,
+      tokens and full diagnostics. For a confidential report, follow the [security policy](https://github.com/ressl/mahlkoenig-e64-ws/security/policy).
+- type: input
+  id: version
+  attributes:
+    label: Versions and environment
+    description: Give the grinder model, firmware, Home Assistant and integration versions.
+  validations:
+    required: true
+- type: textarea
+  id: observed
+  attributes:
+    label: What happened?
+    description: Describe the unexpected behavior and what you expected instead.
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: How can someone check it?
+    description: List the steps using a small, fictional example. Skip any step that would require sharing private material.
+  validations:
+    required: true
+- type: textarea
+  id: context
+  attributes:
+    label: Other observations
+    description: When did this last work? Include a short redacted message if it helps.

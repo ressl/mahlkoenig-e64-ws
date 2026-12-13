@@ -1,0 +1,14 @@
+# Mahlkönig E64 WS for Home Assistant
+
+> A Home Assistant custom integration for the E64 WS grinder, local telemetry, optional cloud sync, dashboard cards and Grind-by-Sync.
+
+## Documentation
+
+- [README](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/README.md): What the project does and how to get started.
+- [Agent guide](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/AGENTS.md): Repository layout, constraints and verification steps.
+- [Manifest](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/custom_components/mahlkoenig_e64_ws/manifest.json): Integration metadata and dependencies.
+- [Grinder dashboard](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/dashboards/mahlkoenig_e64_ws_dashboard.yaml): Home Assistant dashboard example.
+- [Combined dashboard](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/dashboards/coffee_bar_maro_e64_dashboard.yaml): Combined grinder and espresso views.
+- [Accessibility](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/ACCESSIBILITY.md): Current limitations and how to report a barrier.
+- [Security policy](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/SECURITY.md): How to report a concern privately.
+- [Licence](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/LICENSE): Licence text for this project.

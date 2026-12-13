@@ -1,5 +1,4 @@
 # Mahlkönig E64 WS for Home Assistant
-<!-- ressl-badges -->
 ![Python](https://img.shields.io/badge/Python-3776AB)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ressl&repository=mahlkoenig-e64-ws&category=integration)
@@ -9,7 +8,17 @@
 [![Validate](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml/badge.svg)](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/validate.yml)
 [![License: MIT](https://badgen.net/badge/License/MIT/purple)](LICENSE)
 
-Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency Lovelace Custom Cards with visual `<ha-form>` UI editors**, **Barista Dashboards**, and **Automation Blueprints** for the **Mahlkönig E64 WS** espresso grinder — combining **all three official stock-firmware communication paths** freely in a single unified device, now with **100 % local parity (zero Cloud required)** via persistent LAN WSS + in-memory local SQLite sync + Zeroconf auto-discovery.
+Connect a **Mahlkönig E64 WS** grinder to Home Assistant to follow grind
+events, see the current settings and build a coffee dashboard. The integration
+works with stock firmware. You can combine three connection paths.
+
+- **Local monitoring:** use the grinder’s LAN connection for live status, scale readings and local history.
+- **Grind-by-Sync:** connect a compatible espresso machine or scale to the local workflow.
+- **Sync Cloud:** add account-based features if you use the vendor service.
+
+[Install with HACS](#hacs-recommended) · [Compare connections](#connection-options) · [Dashboard examples](#dashboards--automation-blueprints) · [MARO integration](https://github.com/ressl/maro-model-1)
+
+[Agent guide](https://github.com/ressl/mahlkoenig-e64-ws/blob/main/AGENTS.md) · [Documentation index](https://ressl.github.io/mahlkoenig-e64-ws/llms.txt)
 
 ![Mahlkönig E64 WS Overview Cockpit and Closed-Loop MARO Grind-by-Sync](docs/images/grinder-cockpit-and-gbs.png)
 
@@ -17,7 +26,7 @@ Full-featured **Home Assistant Custom Integration (HACS)**, **4 zero-dependency 
 
 ---
 
-## Choose Your Paths (Mix & Match Freely)
+## Connection options
 
 | Capability | 1. Sync Cloud | 2. Local Grind-by-Sync (M2M) | 3. Local On-Grinder HTTPS / WSS + SQLite |
 | :--- | :---: | :---: | :---: |
@@ -139,16 +148,18 @@ node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-card
 
 ---
 
-## Author, Support & License
+## Author and licence
 
 Created and maintained by **Robert Ressl** ([ressl.ch](https://ressl.ch) · [@ressl](https://github.com/ressl)).
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/ressl)
-
-If this integration makes your daily espresso routine better, consider supporting development.
 
 Licensed under the [MIT License](LICENSE).
 
 ## Disclaimer
 
 This is an unofficial community integration and is not affiliated with, endorsed by, or supported by Mahlkönig or the Hemro Group.
+
+## Support the project
+
+If this helped you, [star the repository](https://github.com/ressl/mahlkoenig-e64-ws) to help others find it.
+You can also support ongoing work through [GitHub Sponsors](https://github.com/sponsors/ressl)
+or [Buy Me a Coffee](https://buymeacoffee.com/ressl). Both are optional.
