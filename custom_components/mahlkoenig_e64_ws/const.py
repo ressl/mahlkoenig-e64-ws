@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mahlkoenig_e64_ws"
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 MANUFACTURER = "Mahlkönig"
 DEFAULT_MODEL = "E64 WS"
 

@@ -2030,7 +2030,7 @@ wheels = [
 
 [[package]]
 name = "mahlkoenig-e64-ws-ha"
-version = "1.2.5"
+version = "1.2.6"
 source = { virtual = "." }
 
 [package.dev-dependencies]
