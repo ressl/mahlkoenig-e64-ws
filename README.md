@@ -20,6 +20,12 @@ works with stock firmware. You can combine three connection paths.
 
 [Agent guide](https://github.com/ressl/mahlkoenig-e64-ws/blob/main/AGENTS.md) · [Documentation index](https://ressl.github.io/mahlkoenig-e64-ws/llms.txt)
 
+**Versioned** · [Changelog](CHANGELOG.md) · [Releases](https://github.com/ressl/mahlkoenig-e64-ws/releases) · [Checks](https://github.com/ressl/mahlkoenig-e64-ws/actions/workflows/project.yml)
+
+## Read the grinder dashboard
+
+Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow one dose from the grinder overview to the history card and compare the result with a previous grind. The screenshot can be reviewed without a device or cloud login.
+
 ![Mahlkönig E64 WS Overview Cockpit and Closed-Loop MARO Grind-by-Sync](docs/images/grinder-cockpit-and-gbs.png)
 
 > **Community Project:** Created and maintained by **Robert Ressl** ([ressl.ch](https://ressl.ch)). Unofficial integration, not affiliated with or supported by Mahlkönig or the Hemro Group. All core features work strictly with unmodified stock firmware.

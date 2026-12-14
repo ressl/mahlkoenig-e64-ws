@@ -12,3 +12,6 @@
 - [Accessibility](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/ACCESSIBILITY.md): Current limitations and how to report a barrier.
 - [Security policy](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/SECURITY.md): How to report a concern privately.
 - [Licence](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/LICENSE): Licence text for this project.
+## More documentation
+
+- [Changelog](https://raw.githubusercontent.com/ressl/mahlkoenig-e64-ws/main/CHANGELOG.md)
