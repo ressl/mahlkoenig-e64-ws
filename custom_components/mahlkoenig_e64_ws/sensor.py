@@ -206,6 +206,7 @@ def _gbs_phase_attributes(data: E64WsCoordinatorData) -> dict[str, Any] | None:
         "filter_id": data.gbs.get("filter_id"),
         "last_reported_source": data.gbs.get("last_reported_source"),
         "last_reported_in_range": data.gbs.get("last_reported_in_range"),
+        "maro_sync_status": data.gbs.get("maro_sync_status"),
     }
 
 

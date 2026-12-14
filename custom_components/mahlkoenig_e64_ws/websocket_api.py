@@ -77,6 +77,8 @@ def ws_get_overview(
         return
 
     d = coord.data
+    # MARO can pause or reconnect between two grinder updates.
+    maro_sync_status = coord.get_maro_sync_status()
     g = d.latest_grind
     raw_ws = d.local_wss.driver_state
     dd = (
@@ -226,9 +228,9 @@ def ws_get_overview(
                 "total_shots": d.quick_stats.get("totalShots"),
                 "shots_on_target": d.quick_stats.get("shotsOnTarget"),
             },
-            "gbs": d.gbs,
+            "gbs": {**d.gbs, "maro_sync_status": maro_sync_status},
             "maro_auto_sync": coord.gbs_enabled and coord.maro_auto_sync,
-            "maro_sync_status": coord.get_maro_sync_status(),
+            "maro_sync_status": maro_sync_status,
             "last_maro_shot": d.last_maro_shot,
         },
     )

@@ -62,8 +62,8 @@ Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow on
 ### 2. Local Grind-by-Sync („Xenia“ M2M Server) + MARO Model 1 & Generic Scale Auto-Sync
 - Implements the complete local Xenia HTTP protocol polled by the E64 WS every 2 s (`/api/v2/machine`, `/api/v2/mako` incl. `PU_SENS_FLOW_METER_FLOWRATE`, `/api/v2/brewratio`, `/api/v2/scripts/execute`).
 - Feeds measured extraction time & cup yield directly back to the E64 WS so **the grinder automatically motor-adjusts its burrs** for the next shot.
-- **Native [MARO Model 1](https://github.com/ressl/maro-model-1) v2.2+ Synergy:** Requires **Hybrid mode** (Local + MARO Home Cloud) on the MARO Model 1 integration because MARO's local Firmware 2.2 API does not expose shot weight (`yield_g`); the **E64 WS side itself runs 100 % locally** without Mahlkönig Sync Cloud.
-- **100 % Zero-Cloud Option (Generic Espresso Machine / Smart Scale Blueprint):** Bridge any local Bluetooth scale (Acaia, Bookoo, Decent, Felicita, ESPHome) together with MARO Local-Only (`binary_sensor.<maro>_brewing` + `sensor.<maro>_last_brew_duration`) or any other espresso machine directly to E64 WS GbS.
+- [MARO Model 1 Auto-Sync](#maro-model-1-auto-sync) uses the shot duration and cup weight from MARO Home. The grinder can stay entirely local.
+- For a fully local setup, pair a scale with the [generic scale blueprint](blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml) or enter the measured time and weight on the Grind-by-Sync card.
 - Dedicated HA entities for emulated machine status (`select.gbs_machine_status`), separate sensor & target brew-group temperatures (`number.gbs_machine_temp` / `number.gbs_machine_target_temp`), water tank, and Repair warning if the GbS port cannot be bound.
 
 ### 3. Mahlkönig Sync Cloud (`sync.mahlkoenig.com`)
@@ -95,6 +95,27 @@ Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow on
 4. Check that **GbS grinder connected** turns on. The listener checks the source IP of each connection. Port forwarding must preserve that address. Forwarded HTTP headers are ignored. Keep the listener on your local network.
 
 **Upgrading from v1.2.5 or earlier** — If no grinder address is saved, Grind-by-Sync pauses until you enter it under **Settings → System → Repairs** or **Reconfigure → Local Grind-by-Sync**. Other configured connections keep working.
+
+### MARO Model 1 Auto-Sync
+
+Use **Hybrid** in [MARO Model 1](https://github.com/ressl/maro-model-1) for local brew detection and MARO Home shot data. **Cloud only** also works, with no local end-of-brew signal. Neither mode requires a Mahlkönig Sync Cloud account.
+
+Enable **MARO Model 1 Auto-Sync** on the E64 WS and start a Grind-by-Sync shot. A confirmed end of brewing brings the next check forward. An unknown, offline or fault state leaves the normal timer alone. Only a new shot with a valid duration and yield completes the automatic transfer.
+
+The switch shows your preference. The Grind-by-Sync card shows whether MARO can supply a shot. Automations can also read `maro_sync_status` on the grinder's **Grind-by-Sync phase** sensor.
+
+| Card status | `maro_sync_status` | What to do |
+| --- | --- | --- |
+| Hybrid ready / Cloud ready | `ready_hybrid` / `ready_cloud` | Wait for MARO Home to process the shot. |
+| Cloud paused | `maro_cloud_paused` | In the MARO machine cockpit, choose **Enable cloud** when you want to resume. Your saved login stays in place. |
+| Cloud unavailable | `maro_cloud_unavailable` | Check the MARO Home connection and account. Sync resumes after a successful MARO refresh. You can still enter the result manually. |
+| Local only | `maro_local_only` | Connect MARO Home with **Reconfigure** or use a local scale. |
+| MARO not installed / MARO not loaded | `maro_not_installed` / `maro_not_loaded` | Check the MARO integration under **Settings → Devices & services**. |
+| Disabled | `disabled` | Enable Grind-by-Sync and the Auto-Sync switch if you want automatic transfers. |
+
+**Firmware 2.2 and 2.2.1** both omit cup weight (`yield_g`) from local data. The live status stream in 2.2.1 needs no extra E64 configuration. Use [MARO Model 1 v2.8.1](https://github.com/ressl/maro-model-1/releases/tag/v2.8.1) or later for reliable handling of unknown machine states.
+
+For local automation, use the [generic scale blueprint](blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml) with the MARO brewing sensor, last brew duration and a separate scale's final weight in grams. Select the grinder's GbS Shot Running sensor and disable built-in Auto-Sync to avoid reporting a shot twice.
 
 ### Reconfiguring & Privacy
 - Open **Settings → Devices & Services → Mahlkönig E64 WS → ⋮ → Reconfigure** at any time to enable, update, or disable Sync Cloud, Local Grind-by-Sync, or Local On-Grinder HTTPS/WSS without losing Recorder history.
@@ -142,10 +163,12 @@ on the card. They stay disabled while its listener is unavailable.
 | `mahlkoenig_e64_ws.send_dev_wss_action` | Opt-in developer-RootFS WSS `GrinderAction` (with 50–1200 µm hard safety limits) |
 | `mahlkoenig_e64_ws.create_cloud_recipe` | Create a new Cloud Recipe in Mahlkönig Sync |
 | `mahlkoenig_e64_ws.update_cloud_recipe` | Update an existing Cloud Recipe |
-| `mahlkoenig_e64_ws.assign_recipe_slot` | Assign a Cloud Recipe to a grinder slot (1–12) |
+| `mahlkoenig_e64_ws.assign_recipe_slot` | Request a slot assignment (1–12) in Mahlkönig Sync Cloud |
 | `mahlkoenig_e64_ws.update_recipe_thresholds` | Update shot-quality tolerance thresholds |
 | `mahlkoenig_e64_ws.mark_notifications_read` | Mark unread Sync Cloud notifications as read |
 | `mahlkoenig_e64_ws.force_refresh` | Trigger an immediate refresh across all enabled paths |
+
+Cloud slot assignments and the selected local recipe are separate. The integration sends the configured grinder's device ID, slot number and recipe, adding the store ID when known. A cloud response does not confirm a change on the grinder. Check the grinder display or look for **Selected** on the local recipes card.
 
 ### Events
 - **Native Entity:** `event.<device>_grind_event` (`grind_completed`, `gbs_grind`, `gbs_brew_started`, `gbs_shot_reported`)
