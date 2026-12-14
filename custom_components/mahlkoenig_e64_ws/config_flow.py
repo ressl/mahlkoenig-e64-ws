@@ -80,6 +80,8 @@ from .sync_api import (
     MahlkoenigAuthError,
     MahlkoenigSyncApiClient,
     SyncDiscoveryResult,
+    device_store_id,
+    parse_store_id,
 )
 from .tls import (
     E64CertificateError,
@@ -305,7 +307,15 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_next_step(self, completed_step: str) -> ConfigFlowResult:
         """Route sequentially through setup, or apply updates for reconfigure/reauth."""
         if self._reconfigure_entry is not None:
-            merged = {**self._reconfigure_entry.data, **self._data}
+            previous = self._reconfigure_entry.data
+            merged = dict(previous)
+            if completed_step == "cloud":
+                # A different account may have no company or named store.
+                for key in _CLOUD_DATA_KEYS:
+                    merged.pop(key, None)
+                if not previous.get(CONF_ENABLE_LOCAL_WSS):
+                    merged.pop(CONF_DEVICE_SERIAL, None)
+            merged.update(self._data)
             return self.async_update_reload_and_abort(
                 self._reconfigure_entry,
                 data=merged,
@@ -352,12 +362,9 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             username = str(user_input[CONF_CLOUD_USERNAME]).strip()
             password = str(user_input[CONF_CLOUD_PASSWORD])
             raw_store = str(user_input.get(CONF_STORE_ID) or "").strip()
-            manual_store_id: int | None = None
-            if raw_store:
-                if not raw_store.isdigit():
-                    errors[CONF_STORE_ID] = "invalid_store_id"
-                else:
-                    manual_store_id = int(raw_store)
+            manual_store_id = parse_store_id(raw_store)
+            if raw_store and manual_store_id is None:
+                errors[CONF_STORE_ID] = "invalid_store_id"
 
             if not errors:
                 session = async_get_clientsession(self.hass)
@@ -371,6 +378,15 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                 except MahlkoenigApiError:
                     errors["base"] = "cannot_connect"
                 else:
+                    if active and (current_id := active.data.get(CONF_DEVICE_ID)):
+                        # Reconfigure updates the existing grinder. Keep its identity
+                        # even when another device is the only one listed.
+                        discovery.devices = [
+                            dev for dev in discovery.devices
+                            if str(dev.get("deviceId")) == str(current_id)
+                        ]
+                        if not discovery.devices:
+                            return self.async_abort(reason="grinder_not_found")
                     self._discovery = discovery
                     self._data[CONF_ENABLE_CLOUD] = True
                     self._data[CONF_CLOUD_USERNAME] = username
@@ -380,8 +396,6 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
 
                     if manual_store_id is not None:
                         self._data[CONF_STORE_ID] = manual_store_id
-                        self._pick_default_device(discovery.devices)
-                        return await self._async_next_step("cloud")
 
                     if len(discovery.stores) > 1 or len(discovery.devices) > 1:
                         return await self.async_step_cloud_select()
@@ -392,7 +406,8 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                         info = st.get("info") if isinstance(st.get("info"), dict) else {}
                         if info.get("name"):
                             self._data[CONF_STORE_NAME] = str(info["name"])
-                    self._pick_default_device(discovery.devices)
+                    if discovery.devices:
+                        self._set_cloud_device(discovery.devices[0])
                     return await self._async_next_step("cloud")
 
         schema = vol.Schema(
@@ -404,14 +419,8 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(step_id="cloud", data_schema=schema, errors=errors)
 
-    def _pick_default_device(self, devices: list[dict[str, Any]]) -> None:
-        if not devices:
-            return
-        picked = devices[0]
-        for dev in devices:
-            if "E64" in str(dev.get("type") or "").upper():
-                picked = dev
-                break
+    def _set_cloud_device(self, picked: dict[str, Any]) -> None:
+        """Save the selected grinder while respecting a custom name."""
         if picked.get("deviceId"):
             self._data[CONF_DEVICE_ID] = str(picked["deviceId"])
         if picked.get("serial"):
@@ -424,6 +433,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Let user pick Store & Grinder when multiple exist on the Sync account."""
         discovery = self._discovery or SyncDiscoveryResult()
+        errors: dict[str, str] = {}
         store_options: dict[str, str] = {}
         for st in discovery.stores:
             sid = str(st["storeId"])
@@ -432,30 +442,31 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             store_options[sid] = f"{label} (#{sid})"
 
         device_options: dict[str, str] = {}
+        devices: dict[str, dict[str, Any]] = {}
         for dev in discovery.devices:
             did = str(dev.get("deviceId") or "")
             if not did:
                 continue
             name = dev.get("name") or dev.get("type") or "Grinder"
             serial = dev.get("serial") or did
+            devices[did] = dev
+            store = store_options.get(str(device_store_id(dev)))
             device_options[did] = f"{name} ({serial})"
+            if store and len(store_options) > 1:
+                device_options[did] += f" — {store}"
 
         if user_input is not None:
-            if CONF_STORE_ID in user_input and user_input[CONF_STORE_ID]:
-                sid_int = int(user_input[CONF_STORE_ID])
-                self._data[CONF_STORE_ID] = sid_int
-                self._data[CONF_STORE_NAME] = store_options.get(str(sid_int), str(sid_int))
-            if CONF_DEVICE_ID in user_input and user_input[CONF_DEVICE_ID]:
-                did = str(user_input[CONF_DEVICE_ID])
-                self._data[CONF_DEVICE_ID] = did
-                for dev in discovery.devices:
-                    if str(dev.get("deviceId")) == did:
-                        if dev.get("serial"):
-                            self._data[CONF_DEVICE_SERIAL] = str(dev["serial"])
-                        if dev.get("name"):
-                            self._data[CONF_DEVICE_NAME] = str(dev["name"])
-                        break
-            return await self._async_next_step("cloud")
+            store_id = parse_store_id(user_input.get(CONF_STORE_ID))
+            picked = devices.get(str(user_input.get(CONF_DEVICE_ID)))
+            if picked and store_id and device_store_id(picked) not in (None, store_id):
+                errors[CONF_DEVICE_ID] = "store_device_mismatch"
+            else:
+                if store_id:
+                    self._data[CONF_STORE_ID] = store_id
+                    self._data[CONF_STORE_NAME] = store_options[str(store_id)]
+                if picked:
+                    self._set_cloud_device(picked)
+                return await self._async_next_step("cloud")
 
         fields: dict[Any, Any] = {}
         if store_options:
@@ -466,7 +477,9 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             fields[vol.Required(CONF_DEVICE_ID, default=next(iter(device_options)))] = vol.In(
                 device_options
             )
-        return self.async_show_form(step_id="cloud_select", data_schema=vol.Schema(fields))
+        return self.async_show_form(
+            step_id="cloud_select", data_schema=vol.Schema(fields), errors=errors
+        )
 
     # ── Local Grind-by-Sync (Xenia M2M Server) ───────────────────────────────
 
@@ -855,6 +868,8 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                 k: v for k, v in self._reconfigure_entry.data.items() if k not in _CLOUD_DATA_KEYS
             }
             updated[CONF_ENABLE_CLOUD] = False
+            if not updated.get(CONF_ENABLE_LOCAL_WSS):
+                updated.pop(CONF_DEVICE_SERIAL, None)
             return self.async_update_reload_and_abort(
                 self._reconfigure_entry,
                 data=updated,

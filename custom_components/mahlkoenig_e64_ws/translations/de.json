@@ -114,6 +114,7 @@
       "invalid_auth": "Ungültige Mahlkönig-Sync E-Mail oder falsches Passwort.",
       "cannot_connect": "sync.mahlkoenig.com ist nicht erreichbar. Bitte Internetverbindung prüfen.",
       "invalid_store_id": "Die Store ID muss eine positive ganze Zahl sein.",
+      "store_device_mismatch": "Wähle eine Mühle aus, die zum gewählten Store gehört.",
       "invalid_host": "Ungültige IP-Adresse oder ungültiger Hostname.",
       "invalid_certificate": "Die E64 WS hat ein ungültiges oder abgelaufenes TLS-Zertifikat geliefert. Details siehe oben.",
       "invalid_local_auth": "Lokale Anmeldung an der Mühle fehlgeschlagen. Bitte Owner-Passwort auf der E64 WS prüfen.",
@@ -121,6 +122,7 @@
     },
     "abort": {
       "already_configured": "Diese Mahlkönig E64 WS ist bereits eingerichtet.",
+      "grinder_not_found": "Die eingerichtete Mühle wurde nicht gefunden. Prüfe das Sync-Konto und den Store und versuche es erneut. Deine Einstellungen bleiben unverändert.",
       "reauth_successful": "Erneute Anmeldung bei Mahlkönig E64 WS erfolgreich.",
       "reconfigure_successful": "Mahlkönig E64 WS Konfiguration erfolgreich aktualisiert.",
       "unknown": "Ein unerwarteter Fehler hat den Konfigurationsvorgang abgebrochen."

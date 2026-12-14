@@ -49,6 +49,25 @@ _LOGGER = logging.getLogger(__name__)
 _TOKEN_KEYS = ("access_token", "accessToken", "token", "id_token", "jwt")
 
 
+def parse_store_id(value: Any) -> int | None:
+    """Accept only positive integer IDs from forms and Sync responses."""
+    text = str(value).strip()
+    if not text.isascii() or not text.isdecimal():
+        return None
+    try:
+        return int(text) or None
+    except ValueError:
+        return None
+
+
+def device_store_id(device: dict[str, Any]) -> int | None:
+    """Read the store from either device representation used by Sync."""
+    store = device.get("store")
+    return parse_store_id(device.get("storeId")) or (
+        parse_store_id(store.get("storeId")) if isinstance(store, dict) else None
+    )
+
+
 class MahlkoenigApiError(Exception):
     """Generic error communicating with Mahlkönig Sync Cloud."""
 
@@ -116,6 +135,8 @@ class MahlkoenigSyncApiClient:
                 data = await resp.json(content_type=None)
         except MahlkoenigApiError:
             raise
+        except ValueError as err:
+            raise MahlkoenigApiError("Invalid Sync Cloud login response") from err
         except (aiohttp.ClientError, TimeoutError) as err:
             raise MahlkoenigApiError(f"Sync Cloud login connection error: {err}") from err
 
@@ -197,6 +218,8 @@ class MahlkoenigSyncApiClient:
                 return await resp.text()
         except MahlkoenigApiError:
             raise
+        except ValueError as err:
+            raise MahlkoenigApiError(f"Invalid Sync Cloud response on {path}") from err
         except (aiohttp.ClientError, TimeoutError) as err:
             raise MahlkoenigApiError(f"Sync Cloud network error on {path}: {err}") from err
 
@@ -219,16 +242,22 @@ class MahlkoenigSyncApiClient:
 
         # 1. Try security-service account + admin-service profile for companyId & stores
         try:
-            account = await self.async_get_account()
-            comp = (
-                account.get("account", {}).get("details", {}).get("comp")
-                if isinstance(account.get("account"), dict)
-                else None
-            )
+            account = (await self.async_get_account()).get("account")
+            details = account.get("details") if isinstance(account, dict) else None
+            comp = details.get("comp") if isinstance(details, dict) else None
             if isinstance(comp, int):
                 result.company_id = comp
         except MahlkoenigApiError as err:
             _LOGGER.debug("Sync account lookup skipped: %s", err)
+
+        stores: dict[int, dict[str, Any]] = {}
+
+        def add_store(store: Any) -> None:
+            if not isinstance(store, dict) or not (sid := parse_store_id(store.get("storeId"))):
+                return
+            stores.setdefault(sid, {**store, "storeId": sid})
+            if result.company_id is None and isinstance(store.get("companyId"), int):
+                result.company_id = store["companyId"]
 
         try:
             profile = await self.async_get_my_profile()
@@ -236,14 +265,11 @@ class MahlkoenigSyncApiClient:
             if isinstance(comp_obj, dict) and isinstance(comp_obj.get("companyId"), int):
                 result.company_id = comp_obj["companyId"]
             for store_list_key in ("managedStores", "baristaStores"):
-                for item in profile.get(store_list_key) or []:
-                    store = item.get("store") if isinstance(item, dict) and isinstance(item.get("store"), dict) else item
-                    if (
-                        isinstance(store, dict)
-                        and store.get("storeId") is not None
-                        and not any(s.get("storeId") == store["storeId"] for s in result.stores)
-                    ):
-                        result.stores.append(store)
+                items = profile.get(store_list_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict):
+                            add_store(item.get("store") or item)
         except MahlkoenigApiError as err:
             _LOGGER.debug("Sync profile lookup skipped: %s", err)
 
@@ -260,41 +286,39 @@ class MahlkoenigSyncApiClient:
             CLOUD_ADMIN_STORES_MANAGED_PATH,
             CLOUD_DASHBOARD_STORES_PATH,
         ):
-            if result.stores:
+            if stores or self.store_id is not None:
                 break
             try:
                 data = await self._async_request("POST", path, json_body=pager_body)
                 items = data.get("items") if isinstance(data, dict) else None
                 if isinstance(items, list):
                     for store in items:
-                        if isinstance(store, dict) and store.get("storeId") is not None:
-                            result.stores.append(store)
-                            if result.company_id is None and isinstance(store.get("companyId"), int):
-                                result.company_id = store["companyId"]
+                        add_store(store)
             except MahlkoenigApiError as err:
                 _LOGGER.debug("Store query %s failed: %s", path, err)
 
         # 3. Discover devices for the discovered store(s) / company
         try:
-            store_ids = [int(s["storeId"]) for s in result.stores if s.get("storeId") is not None]
+            selected_store = self.store_id
+            if selected_store is None and len(stores) == 1:
+                selected_store = next(iter(stores))
             result.devices = await self.async_get_devices(
-                store_id=store_ids[0] if len(store_ids) == 1 else None,
+                store_id=selected_store,
                 company_id=result.company_id,
             )
-            if not result.stores:
-                for dev in result.devices:
-                    if dev.get("storeId") is not None:
-                        st = dev.get("store") if isinstance(dev.get("store"), dict) else {
-                            "storeId": dev["storeId"],
-                            "info": {"name": f"Store {dev['storeId']}"},
-                        }
-                        if not any(s.get("storeId") == st.get("storeId") for s in result.stores):
-                            result.stores.append(st)
-                    if result.company_id is None and isinstance(dev.get("companyId"), int):
-                        result.company_id = dev["companyId"]
+            for dev in result.devices:
+                if sid := device_store_id(dev):
+                    store = dev.get("store") if isinstance(dev.get("store"), dict) else {}
+                    add_store({**store, "storeId": sid})
+                if result.company_id is None and isinstance(dev.get("companyId"), int):
+                    result.company_id = dev["companyId"]
         except MahlkoenigApiError as err:
             _LOGGER.debug("Device auto-discovery skipped: %s", err)
 
+        if self.store_id is not None:
+            result.stores = [stores.get(self.store_id, {"storeId": self.store_id})]
+        else:
+            result.stores = list(stores.values())
         return result
 
     # ── Read Endpoints ───────────────────────────────────────────────────────
@@ -321,7 +345,13 @@ class MahlkoenigSyncApiClient:
 
         data = await self._async_request("POST", CLOUD_ADMIN_DEVICES_PATH, json_body=body)
         items = data.get("items") if isinstance(data, dict) else None
-        return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+        if not isinstance(items, list):
+            return []
+        return [
+            dev for dev in items
+            if isinstance(dev, dict)
+            and (effective_store is None or device_store_id(dev) in (None, effective_store))
+        ]
 
     async def async_get_latest_device_status(self, device_id: str | None = None) -> dict[str, Any] | None:
         """Query the latest DeviceStatusEntity for the configured grinder."""

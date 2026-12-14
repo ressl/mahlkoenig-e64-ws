@@ -2029,11 +2029,14 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     def _pick_device(self, devices: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not devices:
             return None
-        target_id = self.config_entry.data.get(CONF_DEVICE_ID)
+        target_id = self.config_entry.data.get(CONF_DEVICE_ID) or (
+            self.sync_api.device_id if self.sync_api else None
+        )
         if target_id:
-            for dev in devices:
-                if str(dev.get("deviceId")) == str(target_id):
-                    return dev
+            # A partial listing must never substitute a different grinder.
+            return next(
+                (dev for dev in devices if str(dev.get("deviceId")) == str(target_id)), None
+            )
         for dev in devices:
             dtype = str(dev.get("type") or "").upper()
             if "E64" in dtype or "E65" in dtype or "E80" in dtype:

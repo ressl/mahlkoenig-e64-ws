@@ -44,6 +44,7 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CONF_MARO_AUTO_SYNC,
     CONF_SCAN_INTERVAL,
     CONF_STORE_ID,
+    CONF_STORE_NAME,
     DOMAIN,
 )
 from custom_components.mahlkoenig_e64_ws.local_wss import LocalWssAuthError, LocalWssSnapshot
@@ -241,6 +242,103 @@ async def test_options_require_host_and_keep_one_path(hass: HomeAssistant) -> No
     result = await manager.async_configure(form["flow_id"], {CONF_ENABLE_GBS: False})
     assert result["errors"] == {"base": "no_mode_selected"}
     assert not entry.options
+
+
+@pytest.mark.parametrize("manual_store", [False, True])
+async def test_cloud_grinder_selection(hass: HomeAssistant, manual_store: bool) -> None:
+    """Do not silently pick a grinder when a store has more than one."""
+    manager = hass.config_entries.flow
+    flow = await manager.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    form = await manager.async_configure(
+        flow["flow_id"],
+        {
+            CONF_DEVICE_NAME: "Bar",
+            CONF_ENABLE_CLOUD: True,
+            CONF_ENABLE_GBS: False,
+            CONF_ENABLE_LOCAL_WSS: False,
+        },
+    )
+    assert form["step_id"] == "cloud"
+    credentials = {CONF_CLOUD_USERNAME: "bar@example.com", CONF_CLOUD_PASSWORD: "test"}
+    discovery = SyncDiscoveryResult(
+        stores=[{"storeId": 1}] if manual_store else [{"storeId": 1}, {"storeId": 2}],
+        devices=[
+            {"storeId": 1, "deviceId": "first"},
+            {"store": {"storeId": 1}, "deviceId": "second", "serial": "TEST2", "name": "E64"},
+        ],
+    )
+    with (
+        patch(
+            "custom_components.mahlkoenig_e64_ws.config_flow.MahlkoenigSyncApiClient.async_discover_account",
+            return_value=discovery,
+        ) as discover,
+        patch("custom_components.mahlkoenig_e64_ws.async_setup_entry", return_value=True),
+    ):
+        for invalid in ("0", "-1", "1.1", "²"):
+            error = await manager.async_configure(
+                form["flow_id"], {**credentials, CONF_STORE_ID: invalid}
+            )
+            assert error["errors"] == {CONF_STORE_ID: "invalid_store_id"}
+        discover.assert_not_awaited()
+        select = await manager.async_configure(
+            form["flow_id"], {**credentials, CONF_STORE_ID: "1" if manual_store else ""}
+        )
+        assert select["step_id"] == "cloud_select"
+        if not manual_store:
+            mismatch = await manager.async_configure(
+                select["flow_id"], {CONF_STORE_ID: "2", CONF_DEVICE_ID: "second"}
+            )
+            assert mismatch["errors"] == {CONF_DEVICE_ID: "store_device_mismatch"}
+        done = await manager.async_configure(
+            select["flow_id"], {CONF_STORE_ID: "1", CONF_DEVICE_ID: "second"}
+        )
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert done["data"][CONF_DEVICE_ID] == "second"
+    assert done["data"][CONF_DEVICE_SERIAL] == "TEST2"
+    assert done["data"][CONF_DEVICE_NAME] == "Bar"
+    assert done["data"][CONF_STORE_ID] == 1
+
+
+async def test_cloud_reconfigure_preserves_grinder_identity(hass: HomeAssistant) -> None:
+    """Refuse a different device and clear metadata absent from the new profile."""
+    data = {
+        CONF_ENABLE_CLOUD: True,
+        CONF_CLOUD_USERNAME: "old@example.com",
+        CONF_CLOUD_PASSWORD: "old",
+        CONF_COMPANY_ID: 1,
+        CONF_STORE_ID: 2,
+        CONF_STORE_NAME: "Old store",
+        CONF_DEVICE_ID: "original",
+    }
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="original", data=data)
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.flow
+    with (
+        patch(
+            "custom_components.mahlkoenig_e64_ws.config_flow.MahlkoenigSyncApiClient.async_discover_account",
+            side_effect=[
+                SyncDiscoveryResult(devices=[{"deviceId": "other"}]),
+                SyncDiscoveryResult(devices=[{"deviceId": "original"}]),
+            ],
+        ),
+        patch("custom_components.mahlkoenig_e64_ws.async_setup_entry", return_value=True),
+    ):
+        for reason in ("grinder_not_found", "reconfigure_successful"):
+            menu = await manager.async_init(
+                DOMAIN,
+                context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+            )
+            form = await manager.async_configure(menu["flow_id"], {"next_step_id": "cloud"})
+            done = await manager.async_configure(
+                form["flow_id"],
+                {CONF_CLOUD_USERNAME: "new@example.com", CONF_CLOUD_PASSWORD: "new", CONF_STORE_ID: ""},
+            )
+            assert done["reason"] == reason
+            if reason == "grinder_not_found":
+                assert entry.data == data
+    assert entry.data[CONF_DEVICE_ID] == "original"
+    assert entry.data[CONF_CLOUD_USERNAME] == "new@example.com"
+    assert not {CONF_STORE_ID, CONF_COMPANY_ID, CONF_STORE_NAME}.intersection(entry.data)
 
 
 @pytest.mark.asyncio

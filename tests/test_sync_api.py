@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.core import HomeAssistant
 import pytest
 
 from custom_components.mahlkoenig_e64_ws.analytics import (
@@ -23,13 +24,72 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CLOUD_BASE_URL,
     CLOUD_DASHBOARD_STORES_MANAGED_PATH,
     CLOUD_DEVICE_LATEST_GRIND_PATH,
+    CONF_DEVICE_ID,
+    DOMAIN,
 )
+from custom_components.mahlkoenig_e64_ws.coordinator import MahlkoenigE64WsCoordinator
 from custom_components.mahlkoenig_e64_ws.sync_api import (
+    MahlkoenigApiError,
     MahlkoenigAuthError,
     MahlkoenigForbiddenError,
     MahlkoenigSyncApiClient,
 )
-from tests.ha import mock_http_session, post_sequence
+from tests.ha import MockConfigEntry, mock_http_session, post_sequence
+
+
+async def test_manual_store_overrides_incomplete_profile() -> None:
+    """Use the requested store and ignore devices known to belong elsewhere."""
+    async with mock_http_session() as (mocked, session):
+        mocked.post(f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}", json={"token": "test"})
+        mocked.get(f"{CLOUD_BASE_URL}{CLOUD_AUTH_ACCOUNT_PATH}", json={"account": {"details": None}})
+        mocked.get(
+            f"{CLOUD_BASE_URL}{CLOUD_ADMIN_MY_PROFILE_PATH}",
+            json={"managedStores": [{"storeId": 9}, {"storeId": "invalid"}]},
+        )
+        mocked.post(
+            f"{CLOUD_BASE_URL}{CLOUD_ADMIN_DEVICES_PATH}",
+            json={"items": [
+                {"storeId": 9, "deviceId": "other"},
+                {"store": {"storeId": "12"}, "deviceId": "wanted"},
+                {"deviceId": "unknown-store"},
+            ]},
+        )
+        api = MahlkoenigSyncApiClient(session, "test@example.com", "test", store_id=12)
+        result = await api.async_discover_account()
+        assert mocked.mock_calls[-1][2]["storeId"] == 12
+        assert [s["storeId"] for s in result.stores] == [12]
+        assert [d["deviceId"] for d in result.devices] == ["wanted", "unknown-store"]
+
+
+async def test_cloud_partial_device_list_keeps_configured_target(hass: HomeAssistant) -> None:
+    """A partial listing must not switch a configured or previously discovered grinder."""
+    wanted = {"deviceId": "wanted", "type": "E64WS"}
+    other = {"deviceId": "other", "type": "E64WS"}
+    async with mock_http_session() as (_, session):
+        for data in ({CONF_DEVICE_ID: "wanted"}, {}):
+            api = MahlkoenigSyncApiClient(session, "test@example.com", "test", device_id="wanted")
+            entry = MockConfigEntry(domain=DOMAIN, data=data)
+            coord = MahlkoenigE64WsCoordinator(hass, entry, sync_api=api)
+            assert coord._pick_device([other]) is None
+            assert coord._pick_device([other, wanted]) is wanted
+
+
+async def test_malformed_cloud_responses_are_api_errors() -> None:
+    """A non-JSON server response should follow the normal cloud error path."""
+    async with mock_http_session() as (mocked, session):
+        post_sequence(
+            mocked, f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
+            {"text": "Unavailable"}, {"json": {"token": "test"}},
+        )
+        mocked.post(
+            f"{CLOUD_BASE_URL}{CLOUD_ADMIN_DEVICES_PATH}",
+            text="{", headers={"Content-Type": "application/json"},
+        )
+        api = MahlkoenigSyncApiClient(session, "test@example.com", "test")
+        with pytest.raises(MahlkoenigApiError, match="Invalid Sync Cloud login response"):
+            await api.async_login()
+        with pytest.raises(MahlkoenigApiError, match="Invalid Sync Cloud response"):
+            await api.async_get_devices()
 
 
 @pytest.mark.asyncio

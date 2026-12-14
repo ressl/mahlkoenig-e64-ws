@@ -114,6 +114,7 @@
       "invalid_auth": "Invalid Mahlkönig Sync email or password.",
       "cannot_connect": "Could not reach sync.mahlkoenig.com. Please check internet connectivity.",
       "invalid_store_id": "Store ID must be a positive integer.",
+      "store_device_mismatch": "Choose a grinder that belongs to the selected store.",
       "invalid_host": "Invalid IP address or hostname.",
       "invalid_certificate": "The E64 WS presented an invalid or expired TLS certificate. See details above.",
       "invalid_local_auth": "Local grinder login failed. Verify the Owner password set on your E64 WS.",
@@ -121,6 +122,7 @@
     },
     "abort": {
       "already_configured": "This Mahlkönig E64 WS is already configured.",
+      "grinder_not_found": "The configured grinder was not found. Check the Sync account and store, then try again. Your settings are unchanged.",
       "reauth_successful": "Re-authentication with Mahlkönig E64 WS succeeded.",
       "reconfigure_successful": "Mahlkönig E64 WS configuration updated successfully.",
       "unknown": "An unexpected error prevented the configuration flow from continuing."
