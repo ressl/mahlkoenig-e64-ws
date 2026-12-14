@@ -51,7 +51,7 @@
       .replace(/'/g, "&#39;");
 
   const fmt = (v, digits = 1, suffix = "") => {
-    if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return "–";
+    if (v === null || v === undefined || v === "" || !Number.isFinite(Number(v))) return "–";
     return `${Number(v).toFixed(digits)}${suffix}`;
   };
 
@@ -85,19 +85,12 @@
       .join("|");
   };
 
-  const findEntityByKey = (hass, translationKey, fallbackSuffix) => {
-    if (!hass || !hass.states) return null;
-    const entitiesMap = hass.entities;
-    if (entitiesMap && typeof entitiesMap === "object") {
-      for (const [id, meta] of Object.entries(entitiesMap)) {
-        if (meta && meta.platform === DOMAIN && meta.translation_key === translationKey) {
-          return hass.states[id] || null;
-        }
-      }
-    }
-    for (const [id, st] of Object.entries(hass.states)) {
-      if ((id.includes("mahlkonig_e64_ws") || id.includes(DOMAIN)) && id.endsWith(fallbackSuffix)) {
-        return st;
+  const findEntityByKey = (hass, entryId, translationKey, fallbackSuffix) => {
+    if (!hass?.states || !entryId) return null;
+    for (const [id, meta] of Object.entries(hass.entities || {})) {
+      if (meta?.platform !== DOMAIN || meta.config_entry_id !== entryId) continue;
+      if (meta.translation_key === translationKey || (!meta.translation_key && id.endsWith(fallbackSuffix))) {
+        return hass.states[id] || null;
       }
     }
     return null;
@@ -107,8 +100,8 @@
     :host {
       display: block;
       --mk-bg: var(--ha-card-background, var(--card-background-color, #16181d));
-      --mk-surface: rgba(255, 255, 255, 0.04);
-      --mk-border: rgba(255, 255, 255, 0.09);
+      --mk-surface: color-mix(in srgb, var(--mk-text) 4%, transparent);
+      --mk-border: color-mix(in srgb, var(--mk-text) 15%, transparent);
       --mk-text: var(--primary-text-color, #f1f3f5);
       --mk-muted: var(--secondary-text-color, #9aa4b2);
       --mk-accent: #e09f3e;
@@ -126,10 +119,12 @@
       border: 1px solid var(--mk-border);
       padding: 18px;
       overflow: hidden;
+      overflow-wrap: anywhere;
       font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif);
     }
     .hdr {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
@@ -164,10 +159,10 @@
       align-items: center;
       gap: 5px;
     }
-    .pill.ok { color: #80ed99; border-color: rgba(56,176,0,0.4); background: rgba(56,176,0,0.14); }
-    .pill.warn { color: #ffd166; border-color: rgba(244,162,97,0.45); background: rgba(244,162,97,0.15); }
-    .pill.err { color: #ff8fa3; border-color: rgba(230,57,70,0.45); background: rgba(230,57,70,0.15); }
-    .pill.blue { color: #90e0ef; border-color: rgba(78,168,222,0.45); background: rgba(78,168,222,0.15); }
+    .pill.ok { color: color-mix(in srgb, var(--mk-text) 62%, #38b000); border-color: rgba(56,176,0,0.4); background: rgba(56,176,0,0.14); }
+    .pill.warn { color: color-mix(in srgb, var(--mk-text) 62%, #f4a261); border-color: rgba(244,162,97,0.45); background: rgba(244,162,97,0.15); }
+    .pill.err { color: color-mix(in srgb, var(--mk-text) 62%, #e63946); border-color: rgba(230,57,70,0.45); background: rgba(230,57,70,0.15); }
+    .pill.blue { color: color-mix(in srgb, var(--mk-text) 62%, #4ea8de); border-color: rgba(78,168,222,0.45); background: rgba(78,168,222,0.15); }
     .dot {
       width: 7px;
       height: 7px;
@@ -214,7 +209,12 @@
       font-weight: 600;
       transition: background 0.15s ease, border-color 0.15s ease;
     }
-    .btn:hover { background: rgba(255,255,255,0.1); }
+    .btn:disabled { cursor: not-allowed; opacity: 0.55; }
+    .btn:focus-visible, input:focus-visible {
+      outline: 3px solid var(--primary-color, var(--mk-accent));
+      outline-offset: 3px;
+    }
+    .btn:enabled:hover { background: rgba(255,255,255,0.1); }
     .btn.primary {
       background: var(--mk-accent);
       border-color: var(--mk-accent);
@@ -223,7 +223,7 @@
     .btn.primary:hover { filter: brightness(1.08); }
     .btn.danger {
       border-color: rgba(230,57,70,0.5);
-      color: #ff8fa3;
+      color: color-mix(in srgb, var(--mk-text) 62%, #e63946);
     }
     .empty {
       padding: 16px;
@@ -338,7 +338,7 @@
 
   // ── Shared Entity-Stamp-Driven Base Class ──────────────────────────────────
   class MahlkoenigBaseCard extends HTMLElement {
-    constructor(minRefreshMs = 60000) {
+    constructor(minRefreshMs = 60000, command = "get_overview") {
       super();
       this.attachShadow({ mode: "open" });
       this._config = {};
@@ -349,6 +349,10 @@
       this._lastFetch = 0;
       this._fetchTimer = null;
       this._minRefreshMs = minRefreshMs;
+      this._command = command;
+      this._requestId = 0;
+      this._data = {};
+      this._unavailable = false;
     }
 
     disconnectedCallback() {
@@ -384,11 +388,15 @@
       const prevEntry = this._config.entry_id;
       const prevLimit = this._config.limit;
       this._config = config || {};
-      if (this._hass && (this._config.entry_id !== prevEntry || this._config.limit !== prevLimit)) {
-        this._lastFetch = Date.now();
-        this._fetch();
-      } else {
-        this._render();
+      const changedEntry = this._config.entry_id !== prevEntry;
+      if (changedEntry) {
+        this._data = {};
+        this._unavailable = false;
+        this._statusMsg = "";
+      }
+      this._render();
+      if (this._hass && (changedEntry || this._config.limit !== prevLimit)) {
+        this._scheduleFetch(true);
       }
     }
 
@@ -421,7 +429,7 @@
       const now = Date.now();
       if (
         first ||
-        (stamp && stamp !== this._lastEntityStamp) ||
+        stamp !== this._lastEntityStamp ||
         now - this._lastFetch > this._minRefreshMs
       ) {
         this._lastEntityStamp = stamp;
@@ -436,31 +444,30 @@
     }
 
     async _fetch() {
-      // Implemented by subclasses
+      if (!this._hass) return;
+      const requestId = ++this._requestId;
+      const msg = { type: `${DOMAIN}/${this._command}` };
+      if (this._config.entry_id) msg.entry_id = this._config.entry_id;
+      if (this._command === "get_grind_history") msg.limit = this._config.limit || 12;
+      try {
+        const data = await this._hass.callWS(msg);
+        // A slower response for a previous grinder must not replace this one.
+        if (requestId !== this._requestId) return;
+        this._data = data;
+        this._unavailable = false;
+      } catch (_err) {
+        if (requestId !== this._requestId) return;
+        this._data = {};
+        this._unavailable = true;
+      }
+      this._render();
     }
   }
 
   // ── 1. Overview Hero Card ──────────────────────────────────────────────────
   class MahlkoenigOverviewCard extends MahlkoenigBaseCard {
-    constructor() {
-      super(60000);
-      this._overview = null;
-    }
-
     static getStubConfig() {
       return { title: "Mahlkönig E64 WS" };
-    }
-
-    async _fetch() {
-      if (!this._hass) return;
-      try {
-        const msg = { type: `${DOMAIN}/get_overview` };
-        if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-        this._overview = await this._hass.callWS(msg);
-        this._render();
-      } catch (_err) {
-        this._render();
-      }
     }
 
     _buildDialSvg(um) {
@@ -485,30 +492,20 @@
     }
 
     _render() {
-      const o = this._overview;
-      const title = this._config.title || o?.device_name || "Mahlkönig E64 WS";
-      const paths = o?.paths || {};
-      const lw = o?.local_wss || {};
-      const g = o?.latest_grind || {};
-      const h = o?.health || {};
-      const s = o?.stats || {};
-
-      const um =
-        g.grind_setting_um ??
-        findEntityByKey(this._hass, "grind_setting", "_grind_setting")?.state;
-      const dose =
-        g.dose_g ?? findEntityByKey(this._hass, "dose_weight", "_dose_weight")?.state;
-      const discHealth =
-        h.disc_health ?? findEntityByKey(this._hass, "disc_health", "_burr_health")?.state;
-      const motorTemp =
-        h.motor_temperature ??
-        findEntityByKey(this._hass, "motor_temperature", "_motor_temperature")?.state;
-      const liveScale =
-        lw.live_scale_weight_g ??
-        findEntityByKey(this._hass, "live_scale_weight", "_live_scale_weight")?.state;
-      const liveState =
-        lw.grind_state ??
-        findEntityByKey(this._hass, "live_grinder_state", "_grinder_state_live_wss")?.state;
+      const o = this._data;
+      const title = this._config.title || o.device_name || "Mahlkönig E64 WS";
+      const paths = o.paths || {};
+      const lw = o.local_wss || {};
+      const g = o.latest_grind || {};
+      const h = o.health || {};
+      const s = o.stats || {};
+      const state = (key, suffix) => findEntityByKey(this._hass, o.entry_id, key, suffix)?.state;
+      const um = g.grind_setting_um ?? state("grind_setting", "_grind_setting");
+      const dose = g.dose_g ?? state("dose_weight", "_dose_weight");
+      const discHealth = h.disc_health ?? state("disc_health", "_burr_health");
+      const motorTemp = h.motor_temperature ?? state("motor_temperature", "_motor_temperature");
+      const liveScale = lw.live_scale_weight_g ?? state("live_scale_weight", "_live_scale_weight");
+      const liveState = lw.grind_state ?? state("live_grinder_state", "_grinder_state_live_wss");
       const faults = Array.isArray(h.hardware_faults) ? h.hardware_faults : [];
       const healthPct =
         discHealth !== null && discHealth !== undefined && !Number.isNaN(Number(discHealth))
@@ -534,15 +531,15 @@
         : paths.local_db_synced
         ? "LAN DB"
         : "WSS";
-      const dialCap = paths.local_wss_connected
+      const dialCap = paths.local_wss_connected && paths.local_wss_live_um != null
         ? lw.gbs_predicted_um != null
           ? `Live · Pred ${fmt(lw.gbs_predicted_um, 1, " µm")}`
           : "Live WSS"
-        : "Last Grind";
+        : this._unavailable ? "Grinder unavailable" : "Last Grind";
       const totalHint =
         s.total_grinds != null
           ? `${s.total_grinds} total${s.total_coffee_ground_kg != null ? ` · ${fmt(s.total_coffee_ground_kg, 2, " kg")}` : ""}`
-          : fmt(s.coffee_ground_today_g ?? 0, 1, " g");
+          : fmt(s.coffee_ground_today_g, 1, " g");
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -595,13 +592,13 @@
               </div>
               <div class="tile">
                 <div class="k">Today</div>
-                <div class="v">${esc(s.grinds_today ?? 0)}</div>
+                <div class="v">${esc(s.grinds_today ?? "–")}</div>
                 <div class="hint">${esc(totalHint)}</div>
               </div>
               <div class="tile">
                 <div class="k">Motor Temp</div>
                 <div class="v">${esc(fmt(motorTemp, 1, " °C"))}</div>
-                <div class="hint">${h.standby_active ? "Standby" : lw.agsa_status ? `AGSA ${esc(lw.agsa_status)}` : "Active"}</div>
+                <div class="hint">${h.standby_active ? "Standby" : lw.agsa_status ? `AGSA ${esc(lw.agsa_status)}` : h.standby_active === false ? "Active" : "–"}</div>
               </div>
             </div>
           </div>
@@ -632,7 +629,7 @@
   class MahlkoenigGbsCard extends MahlkoenigBaseCard {
     constructor() {
       super(15000);
-      this._overview = null;
+      this._busy = false;
       this._statusMsg = "";
       this._timeVal = "28.0";
       this._weightVal = "38.0";
@@ -642,64 +639,71 @@
       return { title: "Grind-by-Sync (Local M2M)" };
     }
 
-    async _fetch() {
-      if (!this._hass) return;
+    async _runAction(action) {
+      const entryId = this._data.entry_id;
+      if (this._busy || !entryId || !this._data.paths?.gbs_enabled || !this._data.paths.gbs_server_running) return;
+      this._busy = true;
       try {
-        const msg = { type: `${DOMAIN}/get_overview` };
-        if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-        this._overview = await this._hass.callWS(msg);
+        const message = await action(entryId);
+        if (this._data.entry_id !== entryId) return;
+        this._statusMsg = message;
+        await this._fetch();
+      } catch (err) {
+        if (this._data.entry_id !== entryId) return;
+        this._statusMsg = err?.message || "Could not send the request.";
         this._render();
-      } catch (_err) {
-        // Ignore transient WS errors
+      } finally {
+        this._busy = false;
       }
     }
 
     async _sendShot(durationS, weightG) {
-      if (!this._hass) return;
-      try {
-        const msg = {
-          type: `${DOMAIN}/gbs_report_shot`,
-          duration_s: Number(durationS),
-          weight_g: Number(weightG),
-          aborted: false,
-        };
-        if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-        const res = await this._hass.callWS(msg);
-        this._statusMsg = res.in_grinder_range
-          ? `Sent ${res.duration_s}s / ${res.weight_g}g — E64 WS adjusting burrs`
-          : `Sent ${res.duration_s}s / ${res.weight_g}g (outside 10–80s GbS window)`;
-        await this._fetch();
-      } catch (err) {
-        this._statusMsg = `Error: ${err.message || err}`;
+      if (!Number.isFinite(durationS) || durationS < 0 || durationS > 600 ||
+          !Number.isFinite(weightG) || weightG < 0 || weightG > 500) {
+        this._statusMsg = "Enter a time from 0 to 600 s and a yield from 0 to 500 g.";
         this._render();
+        return;
       }
+      await this._runAction(async (entry_id) => {
+        const res = await this._hass.callWS({
+          type: `${DOMAIN}/gbs_report_shot`,
+          entry_id,
+          duration_s: durationS,
+          weight_g: weightG,
+          aborted: false,
+        });
+        const result = `Reported ${res.duration_s} s / ${res.weight_g} g`;
+        return res.in_grinder_range ? result : `${result} (outside the GbS time range)`;
+      });
     }
 
     async _callService(service) {
-      if (!this._hass) return;
-      try {
-        const data = {};
-        if (this._config.entry_id) data.entry_id = this._config.entry_id;
-        await this._hass.callService(DOMAIN, service, data);
-        await this._fetch();
-      } catch (err) {
-        this._statusMsg = `Error: ${err.message || err}`;
-        this._render();
-      }
+      await this._runAction(async (entry_id) => {
+        await this._hass.callService(DOMAIN, service, { entry_id });
+        return service === "arm_shot" ? "Shot armed." : "Shot aborted.";
+      });
     }
 
     _render() {
-      const activeId = this.shadowRoot?.activeElement?.id || "";
-      if (activeId === "mk-time" || activeId === "mk-weight") {
-        // Avoid clobbering user input focus while typing; defer render until blur
+      const o = this._data;
+      const canSend = Boolean(o.entry_id && o.paths?.gbs_enabled && o.paths.gbs_server_running);
+      const activeId = this.shadowRoot.activeElement?.id;
+      if (this._displayedEntry === o.entry_id && canSend &&
+          (activeId === "mk-time" || activeId === "mk-weight")) {
         this._deferredRender = true;
         return;
       }
       this._deferredRender = false;
-      const o = this._overview;
+      if (this._displayedEntry && this._displayedEntry !== o.entry_id) {
+        this._timeVal = "28.0";
+        this._weightVal = "38.0";
+        this._statusMsg = "";
+      }
+      this._displayedEntry = o.entry_id;
+      const disabled = canSend ? "" : "disabled";
       const paths = o?.paths || {};
       const gbs = o?.gbs || {};
-      const phase = gbs.phase || (paths.gbs_enabled ? "idle" : "disabled");
+      const phase = paths.gbs_enabled ? (gbs.phase || "idle") : "disabled";
       const maroShot = o?.last_maro_shot;
       const syncStatus = o?.maro_sync_status || gbs.maro_sync_status || "";
       const syncHintMap = {
@@ -707,11 +711,11 @@
         ready_cloud: "Cloud ready",
         maro_local_only: "Local-only (needs Hybrid)",
         maro_not_loaded: "MARO not loaded",
-        maro_not_installed: "Closed-loop GbS",
+        maro_not_installed: "MARO not installed",
         disabled: "Disabled",
       };
       const syncHint =
-        syncStatus === "maro_local_only" || syncStatus === "maro_not_loaded"
+        syncStatus === "maro_local_only" || syncStatus === "maro_not_loaded" || syncStatus === "disabled"
           ? syncHintMap[syncStatus]
           : o?.local_wss?.gbs_predicted_um != null
             ? `Pred ${fmt(o.local_wss.gbs_predicted_um, 1, " µm")}`
@@ -735,7 +739,7 @@
           ? "Grinder Connected"
           : paths.gbs_server_running
           ? `Listening on :${paths.gbs_port || 80}`
-          : "GbS Inactive";
+          : this._unavailable ? "Grinder unavailable" : "GbS Inactive";
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -759,7 +763,7 @@
             text-transform: uppercase;
           }
           .field input {
-            background: rgba(0, 0, 0, 0.28);
+            background: var(--mk-surface);
             border: 1px solid var(--mk-border);
             color: var(--mk-text);
             border-radius: 9px;
@@ -785,7 +789,7 @@
           .status-msg {
             margin-top: 10px;
             font-size: 12px;
-            color: #90e0ef;
+            color: var(--mk-text);
           }
           .err-box {
             margin-top: 10px;
@@ -794,7 +798,7 @@
             background: rgba(230,57,70,0.14);
             border: 1px solid rgba(230,57,70,0.4);
             font-size: 12px;
-            color: #ffccd5;
+            color: var(--mk-text);
           }
           .warn-box {
             margin-top: 10px;
@@ -819,12 +823,13 @@
           <div class="hdr">
             <div>
               <div class="title">🔄 ${esc(this._config.title || "Grind-by-Sync (Local M2M)")}</div>
-              <div class="sub">E64 WS Xenia Bridge · ${esc(gbs.grinder_ip || "Waiting for grinder poll")}</div>
+              <div class="sub">${esc(o.device_name || "E64 WS")} · ${esc(gbs.grinder_ip || (canSend ? "Waiting for grinder poll" : "Xenia Bridge"))}</div>
             </div>
             <span class="pill ${phaseCls}"><span class="dot"></span>${esc(phaseLabel)}</span>
           </div>
 
-          ${paths.gbs_server_error ? `<div class="err-box">${esc(paths.gbs_server_error)}</div>` : ""}
+          ${paths.gbs_server_error ? `<div class="err-box" role="alert">${esc(paths.gbs_server_error)}</div>` : ""}
+          ${paths.gbs_requires_host ? `<div class="warn-box" role="status">Enter the grinder IP address or hostname in Settings → System → Repairs to resume Grind-by-Sync.</div>` : ""}
 
           <div class="grid">
             <div class="tile">
@@ -863,26 +868,26 @@
                     ${esc(fmt(maroShot.duration_s, 1, " s"))} · ${esc(fmt(maroShot.yield_g, 1, " g"))}
                     ${maroShot.coffee ? `· ${esc(maroShot.coffee)}` : ""}
                   </div>
-                  <button class="btn" id="send-maro">Send MARO Shot</button>
+                  <button class="btn" id="send-maro" ${disabled}>Send MARO Shot</button>
                 </div>`
               : ""
           }
 
-          <div class="form-row">
+          <form class="form-row">
             <div class="field">
               <label for="mk-time">Time (s)</label>
-              <input id="mk-time" type="number" step="0.1" min="0" max="600" value="${esc(this._timeVal)}" />
+              <input id="mk-time" type="number" step="0.1" min="0" max="600" required ${disabled} value="${esc(this._timeVal)}" />
             </div>
             <div class="field">
               <label for="mk-weight">Yield (g)</label>
-              <input id="mk-weight" type="number" step="0.1" min="0" max="500" value="${esc(this._weightVal)}" />
+              <input id="mk-weight" type="number" step="0.1" min="0" max="500" required ${disabled} value="${esc(this._weightVal)}" />
             </div>
-            <button class="btn primary" id="send-btn">Send to E64 WS</button>
-            <button class="btn" id="arm-btn">Arm</button>
-            <button class="btn danger" id="abort-btn">Abort</button>
-          </div>
+            <button type="submit" class="btn primary" id="send-btn" ${disabled}>Send to E64 WS</button>
+            <button type="button" class="btn" id="arm-btn" ${disabled}>Arm</button>
+            <button type="button" class="btn danger" id="abort-btn" ${disabled}>Abort</button>
+          </form>
 
-          ${this._statusMsg ? `<div class="status-msg">${esc(this._statusMsg)}</div>` : ""}
+          <div class="status-msg" role="status">${esc(this._statusMsg)}</div>
 
           ${
             recent.length
@@ -892,7 +897,7 @@
                       (r) => `
                     <div class="log-row">
                       <span>${esc(fmtTime(r.reported_at))} · <strong>${esc(fmt(r.duration_s, 1, "s"))}</strong> / ${esc(fmt(r.weight_g, 1, "g"))}</span>
-                      <span class="sub">${esc(r.source)} · ${r.aborted ? "aborted" : r.in_grinder_range ? "adjusted" : "out of range"}</span>
+                      <span class="sub">${esc(r.source)} · ${r.aborted ? "aborted" : r.in_grinder_range ? "in range" : "out of range"}</span>
                     </div>`
                     )
                     .join("")}
@@ -904,19 +909,19 @@
 
       const timeEl = this.shadowRoot.getElementById("mk-time");
       const weightEl = this.shadowRoot.getElementById("mk-weight");
-      const onBlur = () => {
-        if (this._deferredRender) this._render();
-      };
-      if (timeEl) {
-        timeEl.addEventListener("input", (e) => { this._timeVal = e.target.value; });
-        timeEl.addEventListener("blur", onBlur);
-      }
-      if (weightEl) {
-        weightEl.addEventListener("input", (e) => { this._weightVal = e.target.value; });
-        weightEl.addEventListener("blur", onBlur);
-      }
-      this.shadowRoot.getElementById("send-btn")?.addEventListener("click", () => {
-        this._sendShot(this._timeVal, this._weightVal);
+      const form = this.shadowRoot.querySelector("form");
+      timeEl.addEventListener("input", () => { this._timeVal = timeEl.value; });
+      weightEl.addEventListener("input", () => { this._weightVal = weightEl.value; });
+      form.addEventListener("focusout", (event) => {
+        // Keep the clicked button in the DOM until its click handler runs.
+        if (this._deferredRender && !this.shadowRoot.contains(event.relatedTarget)) {
+          queueMicrotask(() => { if (this._deferredRender) this._render(); });
+        }
+      });
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        this.shadowRoot.getElementById("send-btn").focus();
+        this._sendShot(timeEl.valueAsNumber, weightEl.valueAsNumber);
       });
       this.shadowRoot.getElementById("arm-btn")?.addEventListener("click", () => {
         this._callService("arm_shot");
@@ -927,6 +932,9 @@
       this.shadowRoot.getElementById("send-maro")?.addEventListener("click", () => {
         if (maroShot) this._sendShot(maroShot.duration_s, maroShot.yield_g);
       });
+      if (activeId && canSend) {
+        this.shadowRoot.getElementById(activeId)?.focus({ preventScroll: true });
+      }
     }
 
     getCardSize() {
@@ -937,30 +945,11 @@
   // ── 3. Grind History & Micrometer Trend Card ───────────────────────────────
   class MahlkoenigHistoryCard extends MahlkoenigBaseCard {
     constructor() {
-      super(60000);
-      this._items = [];
-      this._source = "sync_cloud";
+      super(60000, "get_grind_history");
     }
 
     static getStubConfig() {
       return { title: "Grind & Dial-In History", limit: 12 };
-    }
-
-    async _fetch() {
-      if (!this._hass) return;
-      try {
-        const msg = {
-          type: `${DOMAIN}/get_grind_history`,
-          limit: this._config.limit || 12,
-        };
-        if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-        const res = await this._hass.callWS(msg);
-        this._items = Array.isArray(res.items) ? res.items : [];
-        this._source = res.source || "sync_cloud";
-        this._render();
-      } catch (_err) {
-        // Ignore
-      }
     }
 
     _sparkline(items) {
@@ -1013,17 +1002,17 @@
     }
 
     _render() {
-      const rows = this._items.slice(0, this._config.limit || 12);
+      const rows = (this._data.items || []).slice(0, this._config.limit || 12);
       const sourceLabel =
-        this._source === "local_db"
+        this._data.source === "local_db"
           ? "Local SQLite DB (100% LAN)"
-          : this._source === "local_db+cloud"
+          : this._data.source === "local_db+cloud"
           ? "Local SQLite DB + Sync Cloud"
-          : "Sync Cloud grinds";
+          : this._data.source ? "Sync Cloud grinds" : "Grind history";
       this.shadowRoot.innerHTML = `
         <style>
           ${BASE_STYLES}
-          table { width: 100%; border-collapse: collapse; font-size: 12px; }
+          table { width: 100%; color: inherit; border-collapse: collapse; font-size: 12px; }
           th { text-align: left; color: var(--mk-muted); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--mk-border); }
           td { padding: 7px 4px; border-bottom: 1px solid rgba(255,255,255,0.05); }
           .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -1034,7 +1023,7 @@
               <div class="title">📈 ${esc(this._config.title || "Grind & Dial-In History")}</div>
               <div class="sub">Burr micrometer trend (µm) · ${esc(sourceLabel)}</div>
             </div>
-            <span class="pill">${rows.length} grinds</span>
+            <span class="pill">${rows.length} ${rows.length === 1 ? "grind" : "grinds"}</span>
           </div>
           ${this._sparkline(rows)}
           ${
@@ -1068,7 +1057,7 @@
                       .join("")}
                   </tbody>
                 </table>`
-              : `<div class="empty">No grinds recorded yet.</div>`
+              : `<div class="empty">${this._unavailable ? "Grinder unavailable." : "No grinds recorded yet."}</div>`
           }
         </ha-card>
       `;
@@ -1082,24 +1071,11 @@
   // ── 4. Cloud Recipes & Grinder Slots Card ──────────────────────────────────
   class MahlkoenigRecipesCard extends MahlkoenigBaseCard {
     constructor() {
-      super(120000);
-      this._data = { recipes: [], slots: [] };
+      super(120000, "get_recipes");
     }
 
     static getStubConfig() {
       return { title: "Mahlkönig Sync Recipes" };
-    }
-
-    async _fetch() {
-      if (!this._hass) return;
-      try {
-        const msg = { type: `${DOMAIN}/get_recipes` };
-        if (this._config.entry_id) msg.entry_id = this._config.entry_id;
-        this._data = await this._hass.callWS(msg);
-        this._render();
-      } catch (_err) {
-        // Ignore
-      }
     }
 
     _render() {
@@ -1112,8 +1088,8 @@
 
       const subParts = [];
       if (localRecipes.length) subParts.push(`${activeLocalCount}/${localRecipes.length} Local Slots`);
-      if (portafilters.length) subParts.push(`${portafilters.length} Portafilters`);
-      if (recipes.length || !localRecipes.length) subParts.push(`${recipes.length} Cloud Recipes`);
+      if (portafilters.length) subParts.push(`${portafilters.length} ${portafilters.length === 1 ? "Portafilter" : "Portafilters"}`);
+      if (recipes.length || !localRecipes.length) subParts.push(`${recipes.length} Cloud ${recipes.length === 1 ? "Recipe" : "Recipes"}`);
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -1215,7 +1191,7 @@
                 </div>`
               : localRecipes.length
               ? ""
-              : `<div class="empty">No local or Cloud recipes loaded yet.</div>`
+              : `<div class="empty">${this._unavailable ? "Grinder unavailable." : "No local or Cloud recipes loaded yet."}</div>`
           }
         </ha-card>
       `;

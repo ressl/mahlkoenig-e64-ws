@@ -26,8 +26,21 @@ jobs:
         run: uv run ruff check custom_components tests
       - name: Pytest suite
         run: uv run pytest tests/ -v --cov=custom_components/mahlkoenig_e64_ws
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
       - name: Validate frontend JS syntax
         run: node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-cards.js
+      - name: Test cards in headless Chrome
+        working-directory: tests/frontend
+        run: |
+          npm ci --ignore-scripts
+          npm test
 
   hacs:
     runs-on: ubuntu-latest

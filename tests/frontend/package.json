@@ -1,0 +1,10 @@
+{
+  "name": "mahlkoenig-e64-ws-card-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test cards.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

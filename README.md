@@ -116,6 +116,10 @@ works with stock firmware. You can combine three connection paths.
 - `custom:mahlkoenig-e64-ws-history-card` — Burr micrometer trend sparkline (µm) & recent grinds table (Local SQLite DB + Sync Cloud)
 - `custom:mahlkoenig-e64-ws-recipes-card` — Local on-grinder recipes (Slots 1–6), taught-in portafilters & Mahlkönig Sync Cloud recipes
 
+With multiple grinders, set `entry_id` in each card's editor or YAML to select a
+specific Home Assistant config entry. The GbS controls target the grinder named
+on the card. They stay disabled while its listener is unavailable.
+
 ### Services
 | Service | Purpose |
 | :--- | :--- |
@@ -153,6 +157,15 @@ uv sync --dev --locked
 uv run ruff check custom_components tests
 uv run pytest tests/ -v --cov=custom_components/mahlkoenig_e64_ws
 node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-cards.js
+```
+
+The browser tests use Node.js 20+ and headless Chrome. Set `CHROME_BIN` to a
+Chromium executable if Chrome is not installed in its standard location.
+
+```bash
+cd tests/frontend
+npm ci --ignore-scripts
+npm test
 ```
 
 ---
