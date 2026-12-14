@@ -11,7 +11,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import CONF_MARO_AUTO_SYNC
 from .coordinator import MahlkoenigE64WsCoordinator
 from .entity import MahlkoenigE64WsEntity
 from .gbs_server import MachineStatus
@@ -51,14 +50,10 @@ class MaroAutoSyncSwitch(MahlkoenigE64WsEntity, SwitchEntity):
         return self.coordinator.maro_auto_sync
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        self.coordinator.maro_auto_sync = True
-        self.coordinator.update_option(CONF_MARO_AUTO_SYNC, True)
-        self.coordinator.async_update_listeners()
+        self.coordinator.set_maro_auto_sync(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self.coordinator.maro_auto_sync = False
-        self.coordinator.update_option(CONF_MARO_AUTO_SYNC, False)
-        self.coordinator.async_update_listeners()
+        self.coordinator.set_maro_auto_sync(False)
 
 
 class GbsMachineReadySwitch(MahlkoenigE64WsEntity, SwitchEntity, RestoreEntity):

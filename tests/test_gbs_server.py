@@ -156,6 +156,24 @@ async def test_gbs_http_server_routes_and_security_guards(socket_enabled: None) 
     assert sm.is_connected() is True
 
 
+async def test_invalid_grinder_data_does_not_start_a_shot(socket_enabled: None) -> None:
+    """Truncated messages and invalid script IDs must not trigger a brew."""
+    sm = GbsStateMachine()
+    start = Mock()
+    server = LocalGbsHttpServer(sm, grinder_host="127.0.0.1", on_brew_start=start)
+    async with TestClient(TestServer(server.build_app())) as client:
+        for body in (b"{", b"[]", b'{"ID":true}', b'{"ID":2.4}', b'{"ID":NaN}', b'{"ID":"bad"}'):
+            assert (await client.post(GBS_PATH_SCRIPTS_EXECUTE, data=body)).status == 400
+        assert (await client.post(GBS_PATH_BREWRATIO, data=b"not JSON")).status == 400
+        assert sm.poll_count == 0
+        assert sm.phase() == "idle"
+        start.assert_not_called()
+        assert (await client.post(GBS_PATH_SCRIPTS_EXECUTE, json={"ID": "9"})).status == 200
+        start.assert_called_once_with(9)
+    for invalid in ("NaN", "-1", float("inf"), True, 10**400):
+        assert sm.on_grind_result({"SYNC_BEVERAGE_WEIGHT": invalid}).target_weight_g is None
+
+
 @pytest.mark.parametrize("accept_browser_headers", [False, True])
 async def test_gbs_rejects_other_peers_before_accessing_state(
     socket_enabled: None, accept_browser_headers: bool

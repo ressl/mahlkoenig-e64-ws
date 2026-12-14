@@ -822,6 +822,19 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             if getattr(c, "cloud_enabled", True)
         ]
 
+    @callback
+    def set_maro_auto_sync(self, enabled: bool) -> None:
+        """Apply a switch change immediately to polling and the published snapshot."""
+        if enabled == self.maro_auto_sync:
+            return
+        self.maro_auto_sync = enabled
+        self.update_option(CONF_MARO_AUTO_SYNC, enabled)
+        if not enabled:
+            self._stop_maro_fast_poll()
+        elif self.gbs_machine.phase() == "running":
+            self._start_maro_fast_poll()
+        self._sync_gbs_into_data()
+
     def get_maro_sync_status(self) -> str:
         """Return machine-readable MARO -> E64 WS Auto-Sync readiness status.
 
@@ -829,7 +842,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         so automatic MARO -> E64 WS Grind-by-Sync requires Hybrid or Cloud mode on the
         MARO Model 1 integration (while the E64 WS integration itself runs 100% locally).
         """
-        if not self.maro_auto_sync:
+        if not self.gbs_enabled or not self.maro_auto_sync:
             return "disabled"
         maro_entries = self.hass.config_entries.async_entries("maro_model_1")
         all_coords = self._get_all_maro_coordinators()
@@ -963,15 +976,21 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     def _handle_maro_new_shot(self, event: Event) -> None:
         """Automatically feed MARO Model 1 shot duration & yield to the E64 WS GbS server."""
         payload = dict(event.data or {})
-        self._last_maro_shot = payload
-        if not self.gbs_enabled or not self.maro_auto_sync:
-            self._sync_gbs_into_data()
-            return
-
         duration_s = payload.get("duration_s")
         yield_g = payload.get("yield_g")
-        if not isinstance(duration_s, (int, float)) or not isinstance(yield_g, (int, float)):
-            _LOGGER.debug("Ignoring maro_model_1_new_shot without numeric duration_s/yield_g")
+        if not (
+            isinstance(duration_s, (int, float))
+            and not isinstance(duration_s, bool)
+            and 0 < duration_s <= 600
+            and isinstance(yield_g, (int, float))
+            and not isinstance(yield_g, bool)
+            and 0 <= yield_g <= 500
+        ):
+            _LOGGER.debug("Ignoring MARO shot with missing or invalid duration or yield")
+            return
+
+        self._last_maro_shot = payload
+        if not self.gbs_enabled or not self.maro_auto_sync:
             self._sync_gbs_into_data()
             return
 

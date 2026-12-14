@@ -24,6 +24,7 @@ from enum import IntEnum
 from ipaddress import IPv4Address, IPv6Address
 import json
 import logging
+import math
 import socket
 import time
 from typing import Any
@@ -280,13 +281,14 @@ class GbsStateMachine:
         """Handle POST /api/v2/brewratio sent by the E64 WS after a GbS grind."""
         target_weight: float | None = None
         raw_w = payload.get("SYNC_BEVERAGE_WEIGHT")
-        if isinstance(raw_w, (int, float)) and not isinstance(raw_w, bool):
-            target_weight = round(float(raw_w), 1)
-        elif isinstance(raw_w, str):
+        if isinstance(raw_w, (int, float, str)) and not isinstance(raw_w, bool):
             try:
-                target_weight = round(float(raw_w.strip()), 1)
-            except ValueError:
-                target_weight = None
+                value = float(raw_w)
+            except (ValueError, OverflowError):
+                pass
+            else:
+                if math.isfinite(value) and value >= 0:
+                    target_weight = round(value, 1)
 
         raw_filter = payload.get("SYNC_FILTER")
         filter_id: str | None = None
@@ -573,24 +575,30 @@ class LocalGbsHttpServer:
             return web.json_response(payload)
 
         if method == "POST" and path == GBS_PATH_BREWRATIO:
-            self.state_machine.note_poll(peer)
             parsed = self._parse_json_dict(raw_body)
-            if parsed is not None:
-                result = self.state_machine.on_grind_result(parsed)
-                if self._on_grind_result:
-                    self._on_grind_result(result)
+            if parsed is None:
+                return web.Response(status=400, text="Expected a JSON object")
+            self.state_machine.note_poll(peer)
+            result = self.state_machine.on_grind_result(parsed)
+            if self._on_grind_result:
+                self._on_grind_result(result)
             return web.json_response({})
 
         if method == "POST" and path == GBS_PATH_SCRIPTS_EXECUTE:
-            self.state_machine.note_poll(peer)
-            parsed = self._parse_json_dict(raw_body)
+            parsed = self._parse_json_dict(raw_body) if raw_body else {}
+            if parsed is None:
+                return web.Response(status=400, text="Expected a JSON object")
             script_id: int | None = None
-            if parsed is not None:
-                raw_id = parsed.get("ID")
-                if isinstance(raw_id, (int, float)) and not isinstance(raw_id, bool):
+            if (raw_id := parsed.get("ID")) is not None:
+                if isinstance(raw_id, float) and not raw_id.is_integer():
+                    return web.Response(status=400, text="Invalid script ID")
+                if isinstance(raw_id, bool) or not isinstance(raw_id, (int, float, str)):
+                    return web.Response(status=400, text="Invalid script ID")
+                try:
                     script_id = int(raw_id)
-                elif isinstance(raw_id, str) and raw_id.strip().isdigit():
-                    script_id = int(raw_id.strip())
+                except ValueError:
+                    return web.Response(status=400, text="Invalid script ID")
+            self.state_machine.note_poll(peer)
             self.state_machine.on_start_request(script_id)
             if self._on_brew_start:
                 self._on_brew_start(script_id)
@@ -606,7 +614,7 @@ class LocalGbsHttpServer:
         if not raw_body:
             return None
         try:
-            obj = json.loads(raw_body.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError:
+            obj = json.loads(raw_body.decode("utf-8"))
+        except (ValueError, RecursionError):
             return None
         return obj if isinstance(obj, dict) else None

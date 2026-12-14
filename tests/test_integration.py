@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.const import EVENT_COMPONENT_LOADED
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import ATTR_COMPONENT, async_setup_component
 import pytest
@@ -563,9 +563,31 @@ async def test_maro_sync_status_and_local_only_warning(
     hass.data["maro_model_1"]["coordinators"] = {"m1": CloudOnlyMaro()}
     assert coord.get_maro_sync_status() == "ready_cloud"
 
-    # Disabled
-    coord.maro_auto_sync = False
-    assert coord.get_maro_sync_status() == "disabled"
+    # Turn off during a brew, then resume without waiting for a coordinator poll.
+    switch = er.async_get(hass).async_get_entity_id(
+        "switch", DOMAIN, f"{entry.entry_id}_switch_maro_auto_sync"
+    )
+    assert switch is not None
+    coord.arm_gbs_shot()
+    task = coord._maro_fast_poll_task
+    assert task is not None
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert task.done()
+    assert coord._maro_fast_poll_task is None
+    assert coord.data.gbs["maro_sync_status"] == "disabled"
+    assert not entry.options[CONF_MARO_AUTO_SYNC]
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert coord._maro_fast_poll_task is not None
+    assert coord.data.gbs["maro_sync_status"] == "ready_cloud"
+    assert entry.options[CONF_MARO_AUTO_SYNC]
+
+    for duration, weight in ((False, 30), (25, -1), (float("nan"), 35), (28, float("inf"))):
+        hass.bus.async_fire(EVENT_MARO_NEW_SHOT, {"duration_s": duration, "yield_g": weight})
+    await hass.async_block_till_done()
+    assert coord.data.last_maro_shot is None
+    assert coord.gbs_machine.phase() == "running"
+    assert coord.gbs_machine.last_shot_record is None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
