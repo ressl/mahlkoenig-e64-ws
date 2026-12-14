@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -13,6 +14,7 @@ from cryptography.x509.oid import NameOID
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -23,6 +25,7 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CONF_COMPANY_ID,
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
+    CONF_DEVICE_SERIAL,
     CONF_ENABLE_CLOUD,
     CONF_ENABLE_GBS,
     CONF_ENABLE_LOCAL_WSS,
@@ -71,6 +74,39 @@ def _gen_test_cert(cn: str = "e64ws-local") -> str:
 
 def _fetched(pem: str, port: int = 443) -> list[FetchedCertificate]:
     return [FetchedCertificate(port=port, pem=pem, info=parse_certificate_info(pem))]
+
+
+@pytest.mark.parametrize("login_ok", [True, False])
+async def test_local_login_session_lifetime(hass: HomeAssistant, login_ok: bool) -> None:
+    """Keep the session private through serial fallback and detach on every exit."""
+    from custom_components.mahlkoenig_e64_ws.config_flow import MahlkoenigE64WsConfigFlow
+
+    flow = MahlkoenigE64WsConfigFlow()
+    flow.hass = hass
+    shared = async_get_clientsession(hass)
+    with patch("custom_components.mahlkoenig_e64_ws.config_flow.E64WsLocalWssClient") as factory:
+        async def snapshot(**kwargs: Any) -> LocalWssSnapshot:
+            session = factory.call_args.args[0]
+            assert session is not shared
+            assert isinstance(session.cookie_jar, aiohttp.DummyCookieJar)
+            assert not session.closed
+            if not login_ok:
+                raise LocalWssAuthError("login rejected")
+            return LocalWssSnapshot()
+
+        async def version() -> dict[str, str]:
+            assert not factory.call_args.args[0].closed
+            return {"board_serial": "TEST-BOARD"}
+
+        factory.return_value.async_fetch_snapshot = snapshot
+        factory.return_value.async_get_version_info = version
+        error, _ = await flow._async_test_and_store_local_wss(
+            host="grinder.example", port=9997, role="Owner", password="test", pem_bundle=None
+        )
+        assert factory.call_args.args[0].closed
+    assert not shared.closed
+    assert error == (None if login_ok else "invalid_local_auth")
+    assert flow._data.get(CONF_DEVICE_SERIAL) == ("TEST-BOARD" if login_ok else None)
 
 
 @pytest.mark.asyncio

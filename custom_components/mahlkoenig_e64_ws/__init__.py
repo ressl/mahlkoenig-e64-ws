@@ -7,7 +7,6 @@ import logging
 from pathlib import Path
 import ssl
 
-import aiohttp
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
@@ -15,10 +14,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
-from homeassistant.helpers.aiohttp_client import (
-    async_create_clientsession,
-    async_get_clientsession,
-)
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
@@ -45,6 +41,7 @@ from .const import (
     LOCAL_WSS_DEFAULT_PORT,
 )
 from .coordinator import MahlkoenigE64WsCoordinator
+from .local_session import async_create_local_session
 from .local_wss import E64WsLocalWssClient
 from .services import async_register_services, async_unregister_services
 from .sync_api import MahlkoenigSyncApiClient
@@ -175,12 +172,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
     await _async_register_frontend(hass)
     async_register_websocket_commands(hass)
 
-    session = async_get_clientsession(hass)
-
     sync_api: MahlkoenigSyncApiClient | None = None
     if entry.data.get(CONF_ENABLE_CLOUD):
         sync_api = MahlkoenigSyncApiClient(
-            session,
+            async_get_clientsession(hass),
             str(entry.data[CONF_CLOUD_USERNAME]),
             str(entry.data[CONF_CLOUD_PASSWORD]),
             store_id=entry.data.get(CONF_STORE_ID),
@@ -229,15 +224,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
             ir.async_delete_issue(hass, DOMAIN, _cert_expiring_issue_id(entry))
             ir.async_delete_issue(hass, DOMAIN, _unpinned_issue_id(entry))
 
-        # Dedicated session with DummyCookieJar so grinder PHPSESSID cookies never enter HA's shared jar;
-        # auto_cleanup=True detaches automatically when the config entry unloads or HA stops.
-        local_session = async_create_clientsession(
-            hass,
-            cookie_jar=aiohttp.DummyCookieJar(),
-        )
-
         local_wss = E64WsLocalWssClient(
-            local_session,
+            async_create_local_session(hass),
             local_host,
             str(entry.data.get(CONF_LOCAL_PASSWORD, "")),
             role=str(entry.data.get(CONF_LOCAL_ROLE, LOCAL_DEFAULT_ROLE)),

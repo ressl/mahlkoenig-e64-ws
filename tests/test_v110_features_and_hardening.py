@@ -208,8 +208,11 @@ async def test_legacy_unpinned_creates_fixable_repair_and_inline_tofu_pins_safel
     # 3. Wrong Owner password -> invalid_local_auth without pinning
     bad_client = MagicMock()
     bad_client.async_fetch_snapshot = AsyncMock(side_effect=LocalWssAuthError("401"))
-    with patch("custom_components.mahlkoenig_e64_ws.repairs.E64WsLocalWssClient", return_value=bad_client):
+    with patch("custom_components.mahlkoenig_e64_ws.repairs.E64WsLocalWssClient", return_value=bad_client) as bad_login:
         step3 = await flow_mgr.async_configure(step2["flow_id"], {})
+    failed_session = bad_login.call_args.args[0]
+    assert isinstance(failed_session.cookie_jar, aiohttp.DummyCookieJar)
+    assert failed_session.closed
     assert step3["type"] is FlowResultType.FORM
     assert step3["errors"] == {"base": "invalid_local_auth"}
     assert CONF_LOCAL_CERTIFICATE not in entry.data
@@ -218,13 +221,20 @@ async def test_legacy_unpinned_creates_fixable_repair_and_inline_tofu_pins_safel
     good_client = MagicMock()
     good_client.async_fetch_snapshot = AsyncMock(return_value=_sample_wss_snap())
     with (
-        patch("custom_components.mahlkoenig_e64_ws.repairs.E64WsLocalWssClient", return_value=good_client),
-        patch("custom_components.mahlkoenig_e64_ws.E64WsLocalWssClient", return_value=good_client),
+        patch("custom_components.mahlkoenig_e64_ws.repairs.E64WsLocalWssClient", return_value=good_client) as retry,
+        patch("custom_components.mahlkoenig_e64_ws.E64WsLocalWssClient", return_value=good_client) as runtime,
     ):
         done = await flow_mgr.async_configure(step3["flow_id"], {})
         await hass.async_block_till_done()
 
     assert done["type"] is FlowResultType.CREATE_ENTRY
+    repair_session = retry.call_args.args[0]
+    runtime_session = runtime.call_args.args[0]
+    assert isinstance(repair_session.cookie_jar, aiohttp.DummyCookieJar)
+    assert repair_session is not failed_session
+    assert repair_session.closed
+    assert isinstance(runtime_session.cookie_jar, aiohttp.DummyCookieJar)
+    assert not runtime_session.closed
     assert entry.data[CONF_LOCAL_CERTIFICATE] == new_pem
     assert entry.data[CONF_LOCAL_VERIFY_SSL] is True
     assert issue_reg.async_get_issue(DOMAIN, issue_id) is None

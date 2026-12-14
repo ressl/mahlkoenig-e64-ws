@@ -10,7 +10,6 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import voluptuous as vol
 
 from .const import (
@@ -25,6 +24,7 @@ from .const import (
     LOCAL_DEFAULT_ROLE,
     LOCAL_WSS_DEFAULT_PORT,
 )
+from .local_session import local_flow_session
 from .local_wss import (
     E64WsLocalWssClient,
     LocalWssAuthError,
@@ -136,16 +136,17 @@ class E64WsCertificateRepairFlow(RepairsFlow):
                 ssl_ctx = await self.hass.async_add_executor_job(
                     create_ssl_context, pem_bundle
                 )
-                client = E64WsLocalWssClient(
-                    async_get_clientsession(self.hass),
-                    host,
-                    password,
-                    role=role,
-                    wss_port=wss_port,
-                    verify_ssl=True,
-                    ssl_context=ssl_ctx,
-                )
-                await client.async_fetch_snapshot()
+                with local_flow_session(self.hass) as session:
+                    client = E64WsLocalWssClient(
+                        session,
+                        host,
+                        password,
+                        role=role,
+                        wss_port=wss_port,
+                        verify_ssl=True,
+                        ssl_context=ssl_ctx,
+                    )
+                    await client.async_fetch_snapshot()
             except LocalWssAuthError as err:
                 errors["base"] = "invalid_local_auth"
                 error_detail = str(err)[:220]

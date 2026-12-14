@@ -66,11 +66,13 @@ from .const import (
     LOCAL_DEFAULT_ROLE,
     LOCAL_WSS_DEFAULT_PORT,
 )
+from .local_session import local_flow_session
 from .local_wss import (
     E64WsLocalWssClient,
     LocalWssAuthError,
     LocalWssCertificateError,
     LocalWssError,
+    LocalWssSnapshot,
     sanitize_local_host,
 )
 from .sync_api import (
@@ -116,6 +118,21 @@ def _entry_path_count(data: Mapping[str, Any], options: Mapping[str, Any]) -> in
     gbs = bool(options.get(CONF_ENABLE_GBS, data.get(CONF_ENABLE_GBS, False)))
     wss = bool(data.get(CONF_ENABLE_LOCAL_WSS) and data.get(CONF_LOCAL_HOST))
     return int(cloud) + int(gbs) + int(wss)
+
+
+async def _async_grinder_serial(client: E64WsLocalWssClient, snap: LocalWssSnapshot) -> str:
+    """Prefer the grinder serial shared with Sync Cloud, then the board serial."""
+    for response, key in ((snap.driver_config, "grinderSn"), (snap.machine_info, "serial")):
+        data = response.get("data")
+        if not isinstance(data, dict):
+            data = response
+        if serial := str(data.get(key) or "").strip():
+            return serial
+    try:
+        version = await client.async_get_version_info()
+    except LocalWssError:
+        return ""
+    return str(version.get("board_serial") or "").strip()
 
 
 class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -552,18 +569,22 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             except E64CertificateError as err:
                 return "invalid_certificate", str(err)[:220]
 
-        session = async_get_clientsession(self.hass)
-        client = E64WsLocalWssClient(
-            session,
-            host,
-            password,
-            role=role,
-            wss_port=port,
-            verify_ssl=True,
-            ssl_context=ssl_ctx,
-        )
         try:
-            snap = await client.async_fetch_snapshot(include_config=True)
+            with local_flow_session(self.hass) as session:
+                client = E64WsLocalWssClient(
+                    session,
+                    host,
+                    password,
+                    role=role,
+                    wss_port=port,
+                    verify_ssl=True,
+                    ssl_context=ssl_ctx,
+                )
+                snap = await client.async_fetch_snapshot(include_config=True)
+                if not self._data.get(CONF_DEVICE_SERIAL) and (
+                    serial := await _async_grinder_serial(client, snap)
+                ):
+                    self._data[CONF_DEVICE_SERIAL] = serial
         except LocalWssAuthError as err:
             _LOGGER.warning("E64 WS local auth failed for %s:%s: %s", host, port, err)
             return "invalid_local_auth", str(err)[:220]
@@ -589,31 +610,6 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         else:
             self._data.pop(CONF_LOCAL_CERTIFICATE, None)
 
-        # Populate CONF_DEVICE_SERIAL from RequestDriverConfig.data.grinderSn (matches Cloud S/N),
-        # falling back to RequestNachineInfo or /includeVersionInfo.php board_serial.
-        if not self._data.get(CONF_DEVICE_SERIAL):
-            cfg = (
-                snap.driver_config.get("data")
-                if isinstance(snap.driver_config.get("data"), dict)
-                else snap.driver_config
-            )
-            mi = (
-                snap.machine_info.get("data")
-                if isinstance(snap.machine_info.get("data"), dict)
-                else snap.machine_info
-            )
-            discovered_serial = (
-                (str(cfg.get("grinderSn") or "").strip() if isinstance(cfg, dict) else "")
-                or (str(mi.get("serial") or "").strip() if isinstance(mi, dict) else "")
-            )
-            if not discovered_serial:
-                try:
-                    vinfo = await client.async_get_version_info()
-                except LocalWssError:
-                    vinfo = {}
-                discovered_serial = str(vinfo.get("board_serial") or "").strip()
-            if discovered_serial:
-                self._data[CONF_DEVICE_SERIAL] = discovered_serial
         return None, ""
 
     async def async_step_local_wss(
