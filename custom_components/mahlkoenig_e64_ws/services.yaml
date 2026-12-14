@@ -251,8 +251,8 @@ update_cloud_recipe:
           unit_of_measurement: s
 
 assign_recipe_slot:
-  name: Assign recipe to grinder slot
-  description: Assign a Mahlkönig Sync Cloud recipe to a specific recipe slot on the E64 WS.
+  name: Assign recipe to cloud slot
+  description: Request a slot assignment in Mahlkönig Sync Cloud. Check the selected recipe on the grinder separately.
   fields:
     entry_id:
       name: Config entry ID

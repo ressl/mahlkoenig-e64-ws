@@ -10,6 +10,10 @@
 # Alle 4 custom:mahlkoenig-e64-ws-* Karten werden automatisch von der Integration
 # registriert (keine zusätzlichen HACS-Frontend-Karten erforderlich!).
 #
+# Optionaler MARO-Abgleich: Der Schalter speichert die Einstellung. Die GbS-Karte
+# zeigt an, ob MARO Home erreichbar ist. Mit MARO-Firmware 2.2 und 2.2.1 braucht
+# der rein lokale Betrieb eine separate Waage oder die manuelle Gewichtseingabe.
+#
 # Hinweis zu Bereichen (HA 2026+): Falls du deine Mühle einem Bereich (z. B.
 # "Kitchen") zugewiesen hast, ersetzt Home Assistant ".mahlkonig_e64_ws_" durch
 # ".<bereich>_mahlkonig_e64_ws_". Passe die Entity-IDs unten ggf. entsprechend an.

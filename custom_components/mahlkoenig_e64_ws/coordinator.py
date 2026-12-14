@@ -110,6 +110,25 @@ from .tls import E64CertificateError, bundle_expiry_summary, is_certificate_expi
 
 _LOGGER = logging.getLogger(__name__)
 
+_MARO_READY = ("ready_hybrid", "ready_cloud")
+_MARO_STATUS_PRIORITY = (
+    *_MARO_READY,
+    "maro_cloud_unavailable",
+    "maro_cloud_paused",
+    "maro_local_only",
+)
+
+
+def _maro_coordinator_status(coord: Any) -> str:
+    """Read the optional MARO integration's capabilities, including older cloud-only versions."""
+    if not getattr(coord, "cloud_enabled", True):
+        if getattr(coord, "cloud_configured", False):
+            return "maro_cloud_paused"
+        return "maro_local_only"
+    if not getattr(coord, "cloud_available", getattr(coord, "last_update_success", True)):
+        return "maro_cloud_unavailable"
+    return "ready_hybrid" if getattr(coord, "local_enabled", False) else "ready_cloud"
+
 
 @dataclass(slots=True)
 class E64WsCoordinatorData:
@@ -324,6 +343,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._unsub_maro_listener: CALLBACK_TYPE | None = None
         self._unsub_maro_status_listener: CALLBACK_TYPE | None = None
         self._maro_fast_poll_task: asyncio.Task[None] | None = None
+        self._maro_waiting_for_cloud = False
         self._maro_fast_poll_initial_delay_s: float = GBS_MARO_FAST_POLL_INITIAL_DELAY_S
         self._maro_fast_poll_interval_s: float = GBS_MARO_FAST_POLL_INTERVAL_S
         self._maro_fast_poll_max_attempts: int = GBS_MARO_FAST_POLL_MAX_ATTEMPTS
@@ -754,9 +774,15 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         was_connected = bool(self.data and self.data.gbs.get("connected"))
         prev_phase = self.data.gbs.get("phase") if self.data else None
         curr_phase = self.gbs_machine.phase(now)
+        previous_sync = self.data.gbs.get("maro_sync_status") if self.data else None
+        current_sync = self.get_maro_sync_status()
+        # A periodic E64 refresh may already have published the recovery in data.gbs.
+        if self._maro_waiting_for_cloud and curr_phase == "running" and current_sync in _MARO_READY:
+            self._start_maro_fast_poll()
         if (
             not was_connected
             or prev_phase != curr_phase
+            or previous_sync != current_sync
             or (now - self._last_poll_notify_mono) >= 15.0
         ):
             self._last_poll_notify_mono = now
@@ -798,6 +824,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
     @callback
     def _stop_maro_fast_poll(self) -> None:
         """Cancel any running MARO Model 1 fast-poll task (never self-cancelling mid-refresh)."""
+        self._maro_waiting_for_cloud = False
         task = self._maro_fast_poll_task
         if task is not None and not task.done():
             try:
@@ -808,19 +835,9 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 task.cancel()
         self._maro_fast_poll_task = None
 
-    def _get_all_maro_coordinators(self) -> list[Any]:
-        """Return all loaded MARO Model 1 coordinators."""
-        return list(
-            (self.hass.data.get("maro_model_1") or {}).get("coordinators", {}).values()
-        )
-
-    def _get_maro_cloud_coordinators(self) -> list[Any]:
-        """Return loaded MARO Model 1 coordinators that have MARO Home Cloud enabled."""
-        return [
-            c
-            for c in self._get_all_maro_coordinators()
-            if getattr(c, "cloud_enabled", True)
-        ]
+    def _maro_coordinators(self) -> dict[str, Any]:
+        """Look up MARO entries afresh so a reload cannot leave a stale reference."""
+        return (self.hass.data.get("maro_model_1") or {}).get("coordinators", {})
 
     @callback
     def set_maro_auto_sync(self, enabled: bool) -> None:
@@ -836,28 +853,20 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self._sync_gbs_into_data()
 
     def get_maro_sync_status(self) -> str:
-        """Return machine-readable MARO -> E64 WS Auto-Sync readiness status.
-
-        MARO's Firmware 2.2 local REST API does not expose shot yield weight (`yield_g`),
-        so automatic MARO -> E64 WS Grind-by-Sync requires Hybrid or Cloud mode on the
-        MARO Model 1 integration (while the E64 WS integration itself runs 100% locally).
-        """
+        """Prefer a working source of shot weight across all loaded MARO entries."""
         if not self.gbs_enabled or not self.maro_auto_sync:
             return "disabled"
         maro_entries = self.hass.config_entries.async_entries("maro_model_1")
-        all_coords = self._get_all_maro_coordinators()
+        all_coords = self._maro_coordinators()
         if maro_entries and not any(
             entry.state == ConfigEntryState.LOADED for entry in maro_entries
         ):
             return "maro_not_loaded"
-        cloud_coords = [c for c in all_coords if getattr(c, "cloud_enabled", True)]
-        if cloud_coords:
-            if any(getattr(c, "local_enabled", False) for c in cloud_coords):
-                return "ready_hybrid"
-            return "ready_cloud"
-        if all_coords:
-            return "maro_local_only"
-        return "maro_not_installed"
+        statuses = {_maro_coordinator_status(coord) for coord in all_coords.values()}
+        for status in _MARO_STATUS_PRIORITY:
+            if status in statuses:
+                return status
+        return "maro_not_loaded" if maro_entries else "maro_not_installed"
 
     def _build_gbs_snapshot(self) -> dict[str, Any]:
         """Return live GbS snapshot enriched with MARO Auto-Sync readiness status."""
@@ -867,37 +876,37 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
 
     @callback
     def _start_maro_fast_poll(self, *, initial_delay_s: float | None = None) -> None:
-        """Fast-poll loaded Cloud-enabled MARO Model 1 coordinators while a GbS shot is running."""
-        if not self.gbs_enabled or not self.maro_auto_sync:
-            return
-
+        """Start bounded shot checks when MARO Home can supply the yield."""
+        self._stop_maro_fast_poll()
         sync_status = self.get_maro_sync_status()
         if sync_status == "maro_not_loaded":
             _LOGGER.warning(
                 "E64 WS GbS shot started, but MARO Model 1 integration is not loaded "
-                "(check MARO authentication in Home Assistant); Auto-Sync cannot receive shots"
+                "(check MARO authentication in Home Assistant). Auto-Sync cannot receive shots"
             )
-            return
-        if sync_status == "maro_local_only":
+        elif sync_status == "maro_local_only":
             _LOGGER.warning(
                 "E64 WS GbS shot started, but MARO Model 1 is running in Local-Only mode "
-                "(MARO's local Firmware 2.2 API does not expose shot weight / yield_g). "
+                "(the local APIs on firmware 2.2 and 2.2.1 do not report shot weight). "
                 "Enable Hybrid mode (Local + MARO Home Cloud) in MARO Model 1 -> Reconfigure "
                 "for automatic MARO -> E64 WS sync, or bridge a local Bluetooth scale via the "
                 "generic_scale_or_machine_gbs_sync blueprint"
             )
-            return
-
-        maro_coordinators = self._get_maro_cloud_coordinators()
-        if maro_coordinators and not any(
-            getattr(coord, "last_update_success", True) for coord in maro_coordinators
-        ):
+        elif sync_status == "maro_cloud_paused":
+            _LOGGER.info(
+                "MARO Cloud is paused. Enable cloud in the MARO machine cockpit to resume Auto-Sync"
+            )
+        elif sync_status == "maro_cloud_unavailable":
             _LOGGER.warning(
-                "E64 WS GbS shot started, but MARO Model 1 coordinator is currently unavailable "
-                "(check MARO authentication/connection); Auto-Sync may time out"
+                "MARO Cloud is unavailable. Check the MARO Home connection and account in Home Assistant"
             )
 
-        if not maro_coordinators:
+        if sync_status not in _MARO_READY:
+            self._maro_waiting_for_cloud = sync_status in {
+                "maro_cloud_paused",
+                "maro_cloud_unavailable",
+                "maro_not_loaded",
+            }
             return
 
         delay = (
@@ -905,7 +914,6 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             if initial_delay_s is None
             else max(0.0, float(initial_delay_s))
         )
-        self._stop_maro_fast_poll()
         task = self.config_entry.async_create_background_task(
             self.hass,
             self._async_fast_poll_maro(initial_delay_s=delay),
@@ -921,12 +929,27 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if self.gbs_machine.phase() != "running":
             return
         data = event.data or {}
-        old_status = str(data.get("old_status") or "").lower()
-        new_status = str(data.get("new_status") or "").lower()
-        if old_status == "brewing" and new_status not in ("brewing", "offline", "panic"):
-            self._start_maro_fast_poll(
-                initial_delay_s=min(12.0, self._maro_fast_poll_initial_delay_s)
-            )
+        old_status = data.get("old_status")
+        new_status = data.get("new_status")
+        if not isinstance(old_status, str) or not isinstance(new_status, str):
+            return
+        # Match MARO's completion rule for both REST polling and the 2.2.1 event stream.
+        if old_status.strip().lower() != "brewing" or new_status.strip().lower() in {
+            "",
+            "brewing",
+            "unknown",
+            "offline",
+            "panic",
+        }:
+            return
+        # A paused or local-only entry must not accelerate checks on a different account.
+        if isinstance(entry_id := data.get("entry_id"), str):
+            source = self._maro_coordinators().get(entry_id)
+            if source is None or _maro_coordinator_status(source) not in _MARO_READY:
+                return
+        self._start_maro_fast_poll(
+            initial_delay_s=min(12.0, self._maro_fast_poll_initial_delay_s)
+        )
 
     async def _async_fast_poll_maro(self, *, initial_delay_s: float | None = None) -> None:
         """Gently check MARO Model 1 for a completed shot during an active GbS brew."""
@@ -946,12 +969,16 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
                 and self.maro_auto_sync
             ):
                 attempts += 1
-                maro_coordinators = self._get_maro_cloud_coordinators()
-                if not maro_coordinators:
+                if self.get_maro_sync_status() not in _MARO_READY:
+                    self._maro_waiting_for_cloud = True
                     break
-                for coord in maro_coordinators:
+                for entry_id in tuple(self._maro_coordinators()):
                     if self.gbs_machine.phase() != "running":
                         break
+                    # A previous request may have yielded while another entry paused or unloaded.
+                    coord = self._maro_coordinators().get(entry_id)
+                    if coord is None or _maro_coordinator_status(coord) not in _MARO_READY:
+                        continue
                     try:
                         if hasattr(coord, "async_check_for_new_shot"):
                             await coord.async_check_for_new_shot()

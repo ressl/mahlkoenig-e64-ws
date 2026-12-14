@@ -99,6 +99,76 @@ test("manual entry survives refresh, validates input and acts on the displayed g
   assert.equal(await page.locator("ha-card").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
 });
 
+test("MARO pause, outage and recovery update during manual entry without a grinder change", async (t) => {
+  const page = await dashboard(t);
+  const updateCloud = async (status, state) => {
+    await page.evaluate(({ status, state }) => {
+      const id = "binary_sensor.coffee_bar_cloud";
+      const { hass, overview, card } = window;
+      if (!hass.entities[id]) {
+        hass.entities = {
+          ...hass.entities,
+          [id]: { platform: "maro_model_1", translation_key: "cloud_available" },
+        };
+      }
+      hass.language = "de-CH";
+      hass.states[id] = { state, last_updated: status };
+      window.overview = {
+        ...overview, maro_auto_sync: true, maro_sync_status: status,
+        local_wss: { gbs_predicted_um: 145.2 },
+      };
+      card.hass = hass;
+    }, { status, state });
+  };
+
+  await updateCloud("ready_hybrid", "on");
+  await page.getByText("Hybrid bereit").waitFor();
+  const time = page.getByLabel("Time (s)");
+  await time.fill("24.5");
+  await updateCloud("maro_cloud_paused", "off");
+  await page.getByText("Cloud pausiert").waitFor();
+  assert.match(await page.locator("#maro-help").innerText(), /Cloud aktivieren/);
+  assert.equal(await page.getByText(/145\.2 µm/).isVisible(), true);
+  assert.equal(await page.locator("#maro-switch").innerText(), "ON");
+  // The binary sensor stays off while its enabled attribute changes.
+  await updateCloud("maro_cloud_unavailable", "off");
+  await page.getByText("Cloud nicht erreichbar").waitFor();
+  assert.match(await page.locator("#maro-help").innerText(), /Verbindung/);
+  assert.equal(await page.getByRole("button", { name: "Send to E64 WS" }).isEnabled(), true);
+  assert.equal(await page.locator("ha-card").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  await updateCloud("ready_cloud", "on");
+  await page.getByText("Cloud bereit").waitFor();
+  assert.equal(await page.locator("#maro-help").isVisible(), false);
+  assert.equal(await time.evaluate((el) => el.matches(":focus")), true);
+  assert.equal(await time.inputValue(), "24.5");
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+});
+
+test("local firmware, missing MARO and disabled sync stay distinct from the grind prediction", async (t) => {
+  const page = await dashboard(t);
+  for (const [status, label, help] of [
+    ["maro_local_only", "Local only", /2\.2 and 2\.2\.1.*scale/],
+    ["maro_cloud_paused", "Cloud paused", /Enable cloud/],
+    ["maro_cloud_unavailable", "Cloud unavailable", /connection/],
+    ["maro_not_installed", "MARO not installed"],
+    ["maro_not_loaded", "MARO not loaded"],
+    ["disabled", "Disabled"],
+  ]) {
+    await page.evaluate(async (status) => {
+      window.overview.gbs.maro_sync_status = status;
+      window.overview.maro_auto_sync = status !== "disabled";
+      window.overview.local_wss = { gbs_predicted_um: 132 };
+      await window.card._fetch();
+    }, status);
+    assert.equal(await page.locator("#maro-hint").innerText(), label);
+    assert.equal(await page.getByText(/132\.0 µm/).isVisible(), true);
+    const notice = page.locator("#maro-help");
+    assert.equal(await notice.isVisible(), Boolean(help));
+    if (help) assert.match(await notice.innerText(), help);
+  }
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+});
+
 test("a missing host, failed listener or unavailable grinder disables the controls", async (t) => {
   const page = await dashboard(t);
   await page.evaluate(async () => {

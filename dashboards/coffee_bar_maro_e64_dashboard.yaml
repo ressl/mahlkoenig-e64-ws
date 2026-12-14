@@ -5,6 +5,12 @@
 #   - https://github.com/ressl/maro-model-1
 #   - https://github.com/ressl/mahlkoenig-e64-ws
 #
+# MARO-Firmware 2.2 und 2.2.1 liefern lokal kein Bezugsgewicht. Für Auto-Sync
+# MARO Home verbinden. Im Hybridmodus erkennt die Maschine das Bezugsende lokal.
+# Bei „Cloud pausiert“ im MARO-Maschinen-Cockpit „Cloud aktivieren“ wählen.
+# Bei einem Ausfall bleiben die manuelle Eingabe und die lokale Waage nutzbar.
+# Für den Waagen-Blueprint den integrierten Auto-Sync ausschalten.
+#
 # Installation in Home Assistant:
 #   1. Einstellungen -> Dashboards -> "+ Dashboard hinzufügen" -> "Neue Ansicht
 #      von Grund auf neu erstellen" -> Titel: "Espresso Bar" (Seitenleiste: an)

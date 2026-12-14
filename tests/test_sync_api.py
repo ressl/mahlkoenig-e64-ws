@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 import pytest
 
 from custom_components.mahlkoenig_e64_ws.analytics import (
@@ -25,9 +26,18 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CLOUD_DASHBOARD_STORES_MANAGED_PATH,
     CLOUD_DEVICE_LATEST_GRIND_PATH,
     CONF_DEVICE_ID,
+    CONF_ENABLE_CLOUD,
     DOMAIN,
 )
-from custom_components.mahlkoenig_e64_ws.coordinator import MahlkoenigE64WsCoordinator
+from custom_components.mahlkoenig_e64_ws.coordinator import (
+    E64WsCoordinatorData,
+    MahlkoenigE64WsCoordinator,
+)
+from custom_components.mahlkoenig_e64_ws.services import (
+    SERVICE_ASSIGN_RECIPE_SLOT,
+    async_register_services,
+    async_unregister_services,
+)
 from custom_components.mahlkoenig_e64_ws.sync_api import (
     MahlkoenigApiError,
     MahlkoenigAuthError,
@@ -197,6 +207,43 @@ async def test_sync_write_recipe_and_slots() -> None:
 
     assert created["cloudRecipeId"] == 777
     assert slots[0]["slot"] == 1
+
+
+@pytest.mark.parametrize("store_id", [None, 12])
+async def test_cloud_slot_rejection_is_not_retried_or_reported_as_success(
+    hass: HomeAssistant, store_id: int | None
+) -> None:
+    """Only pass known store IDs and surface a cloud rejection without selecting a local recipe."""
+    async with mock_http_session() as (mocked, session):
+        mocked.post(f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}", json={"token": "test"})
+        mocked.post(
+            f"{CLOUD_BASE_URL}{CLOUD_ADMIN_RECIPE_SLOTS_PUT_PATH}",
+            status=500,
+            json={"error": "UnsupportedOperationException"},
+        )
+        api = MahlkoenigSyncApiClient(session, "test@example.com", "test", store_id=store_id)
+        entry = MockConfigEntry(domain=DOMAIN, data={CONF_ENABLE_CLOUD: True, CONF_DEVICE_ID: "bar"})
+        coord = MahlkoenigE64WsCoordinator(hass, entry, sync_api=api)
+        coord.data = E64WsCoordinatorData(device_id="bar")
+        hass.data[DOMAIN] = {"coordinators": {entry.entry_id: coord}}
+        async_register_services(hass)
+        try:
+            with pytest.raises(HomeAssistantError, match="HTTP 500"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_ASSIGN_RECIPE_SLOT,
+                    {"entry_id": entry.entry_id, "slot": 2, "cloud_recipe_id": 45},
+                    blocking=True,
+                    return_response=True,
+                )
+        finally:
+            async_unregister_services(hass)
+        expected = {"deviceId": "bar", "slot": 2, "recipe": {"cloudRecipeId": 45}}
+        if store_id is not None:
+            expected["storeId"] = store_id
+        assert len(mocked.mock_calls) == 2  # Login and one assignment.
+        assert mocked.mock_calls[-1][2] == [expected]
+        assert coord.selected_local_recipe_slot is None
 
 
 @pytest.mark.asyncio

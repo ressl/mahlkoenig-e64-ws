@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import ATTR_COMPONENT, async_setup_component
+from homeassistant.util.yaml import load_yaml
 import pytest
 
 from custom_components.mahlkoenig_e64_ws.const import (
@@ -51,6 +52,16 @@ from custom_components.mahlkoenig_e64_ws.services import (
     SERVICE_SET_GBS_MACHINE_STATE,
 )
 from tests.ha import MockConfigEntry
+
+
+def _dashboard_grinder_entities() -> set[str]:
+    """Read active grinder references, excluding commented examples and MARO entities."""
+    references: set[str] = set()
+    for dashboard in (Path(__file__).parent.parent / "dashboards").glob("*.yaml"):
+        parsed = load_yaml(str(dashboard))
+        assert isinstance(parsed, dict)
+        references.update(re.findall(r"\b[a-z_]+\.mahlkonig_e64_ws_\w+", json.dumps(parsed)))
+    return references
 
 
 async def test_frontend_registration_waits_for_frontend(hass: HomeAssistant) -> None:
@@ -230,6 +241,12 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         assert device.sw_version == "1.16.24"
         assert device.hw_version == "ESP V03.02"
         assert not any("DeviceInfo" in record.message for record in caplog.records)
+
+        # The test device has a different name from the dashboard examples.
+        refs = await hass.async_add_executor_job(_dashboard_grinder_entities)
+        assert refs
+        expected = {ref.replace(".mahlkonig_e64_ws_", ".kitchen_e64_ws_") for ref in refs}
+        assert not expected.difference(hass.states.async_entity_ids())
 
         # Verify unified entities across all 3 paths
         grind_state = hass.states.get("sensor.kitchen_e64_ws_grind_setting")
@@ -430,19 +447,13 @@ async def test_manifest_translations_and_brand_assets_valid(hass: HomeAssistant)
     for png in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
         assert (base / "brand" / png).is_file()
 
-    # icons.json, services.yaml, and dashboard YAMLs parse cleanly
-    from homeassistant.util.yaml import load_yaml
-
+    # icons.json and services.yaml parse cleanly
     def _validate_extra_assets() -> None:
         json.loads((base / "icons.json").read_text(encoding="utf-8"))
         services_data = load_yaml(str(base / "services.yaml"))
         assert isinstance(services_data, dict)
         assert "get_local_database_summary" in services_data
         assert "upload_splash_screen" in services_data
-        dash_dir = Path(__file__).parent.parent / "dashboards"
-        for dash in dash_dir.glob("*.yaml"):
-            parsed = load_yaml(str(dash))
-            assert isinstance(parsed, dict)
 
     await hass.async_add_executor_job(_validate_extra_assets)
 

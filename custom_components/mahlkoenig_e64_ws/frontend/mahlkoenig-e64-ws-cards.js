@@ -1,4 +1,4 @@
-/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.6)
+/* Mahlkönig E64 WS — Bundled Zero-Dependency Lovelace Custom Cards (v1.2.7)
  * Auto-registered by custom_components/mahlkoenig_e64_ws.
  * Cards (each with visual Home Assistant <ha-form> config editor & live preview):
  *   1. custom:mahlkoenig-e64-ws-overview-card  — Micrometer burr dial, dose, health & 3-path badges
@@ -11,7 +11,7 @@
   "use strict";
 
   const DOMAIN = "mahlkoenig_e64_ws";
-  const VERSION = "1.2.6";
+  const VERSION = "1.2.7";
 
   const TRACKED_TRANSLATION_KEYS = new Set([
     "grind_setting",
@@ -62,28 +62,8 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
-  const computeEntityStamp = (hass) => {
-    if (!hass || !hass.states) return "";
-    const entitiesMap = hass.entities;
-    let keys;
-    if (entitiesMap && typeof entitiesMap === "object" && Object.keys(entitiesMap).length > 0) {
-      keys = Object.keys(hass.states).filter((id) => {
-        const meta = entitiesMap[id];
-        return (
-          meta &&
-          meta.platform === DOMAIN &&
-          (!meta.translation_key || TRACKED_TRANSLATION_KEYS.has(meta.translation_key))
-        );
-      });
-    } else {
-      const trackedRe =
-        /^(?:sensor|binary_sensor|switch)\.(?:[a-z0-9_]+_)?(?:mahlkonig|mahlkoenig)_e64_ws_(?:grind_setting|grind_setting_live_wss|live_scale_weight|grinder_state_live_wss|dose_weight|last_grind|burr_health|motor_temperature|grinds_today|grind_by_sync_phase|gbs_grinder_connected|gbs_shot_running|local_wss_connected|sync_cloud_connected|maro_model_1_auto_sync|cloud_recipes)$/;
-      keys = Object.keys(hass.states).filter((id) => trackedRe.test(id));
-    }
-    return keys
-      .map((k) => `${k}:${hass.states[k]?.state}:${hass.states[k]?.last_updated}`)
-      .join("|");
-  };
+  const TRACKED_ENTITY_ID =
+    /^(?:sensor|binary_sensor|switch)\.(?:[a-z0-9_]+_)?(?:mahlkonig|mahlkoenig)_e64_ws_(?:grind_setting|grind_setting_live_wss|live_scale_weight|grinder_state_live_wss|dose_weight|last_grind|burr_health|motor_temperature|grinds_today|grind_by_sync_phase|gbs_grinder_connected|gbs_shot_running|local_wss_connected|sync_cloud_connected|maro_model_1_auto_sync|cloud_recipes)$/;
 
   const findEntityByKey = (hass, entryId, translationKey, fallbackSuffix) => {
     if (!hass?.states || !entryId) return null;
@@ -400,26 +380,28 @@
       }
     }
 
+    _tracksEntity(id, meta) {
+      if (!meta) return TRACKED_ENTITY_ID.test(id);
+      return meta.platform === DOMAIN &&
+        (!meta.translation_key || TRACKED_TRANSLATION_KEYS.has(meta.translation_key));
+    }
+
     _getEntityStamp(hass) {
-      if (!hass || !hass.states) return "";
+      if (!hass?.states) return "";
       const entitiesMap = hass.entities;
-      if (entitiesMap && typeof entitiesMap === "object" && Object.keys(entitiesMap).length > 0) {
+      let keys;
+      if (entitiesMap && Object.keys(entitiesMap).length) {
         if (this._trackedEntitiesRef !== entitiesMap || !this._trackedEntityIds) {
           this._trackedEntitiesRef = entitiesMap;
-          this._trackedEntityIds = Object.keys(entitiesMap).filter((id) => {
-            const meta = entitiesMap[id];
-            return (
-              meta &&
-              meta.platform === DOMAIN &&
-              (!meta.translation_key || TRACKED_TRANSLATION_KEYS.has(meta.translation_key))
-            );
-          });
+          this._trackedEntityIds = Object.keys(entitiesMap).filter((id) =>
+            this._tracksEntity(id, entitiesMap[id])
+          );
         }
-        return this._trackedEntityIds
-          .map((k) => `${k}:${hass.states[k]?.state}:${hass.states[k]?.last_updated}`)
-          .join("|");
+        keys = this._trackedEntityIds;
+      } else {
+        keys = Object.keys(hass.states).filter((id) => this._tracksEntity(id));
       }
-      return computeEntityStamp(hass);
+      return keys.map((k) => `${k}:${hass.states[k]?.state}:${hass.states[k]?.last_updated}`).join("|");
     }
 
     set hass(hass) {
@@ -626,6 +608,37 @@
   }
 
   // ── 2. Interactive Local Grind-by-Sync + MARO Auto-Sync Card ───────────────
+  const MARO_SYNC_MESSAGES = {
+    en: {
+      ready_hybrid: ["Hybrid ready"],
+      ready_cloud: ["Cloud ready"],
+      maro_local_only: [
+        "Local only",
+        "MARO firmware 2.2 and 2.2.1 do not report shot weight locally. " +
+          "Set up Hybrid mode in MARO Model 1 → Reconfigure, or use the local scale blueprint.",
+      ],
+      maro_cloud_paused: ["Cloud paused", "To resume Auto-Sync, select “Enable cloud” in the MARO machine cockpit."],
+      maro_cloud_unavailable: ["Cloud unavailable", "Check the MARO Home connection and account. Auto-Sync resumes after a successful sync."],
+      maro_not_loaded: ["MARO not loaded"],
+      maro_not_installed: ["MARO not installed"],
+      disabled: ["Disabled"],
+    },
+    de: {
+      ready_hybrid: ["Hybrid bereit"],
+      ready_cloud: ["Cloud bereit"],
+      maro_local_only: [
+        "Nur lokal",
+        "Mit Firmware 2.2 und 2.2.1 meldet die MARO lokal kein Bezugsgewicht. " +
+          "Richte den Hybridmodus unter MARO Model 1 → Neu konfigurieren ein oder nutze die Vorlage für eine lokale Waage.",
+      ],
+      maro_cloud_paused: ["Cloud pausiert", "Wähle im MARO-Maschinen-Cockpit „Cloud aktivieren“, um Auto-Sync fortzusetzen."],
+      maro_cloud_unavailable: ["Cloud nicht erreichbar", "Prüfe die Verbindung zu MARO Home und dein Konto. Nach erfolgreicher Synchronisation läuft Auto-Sync weiter."],
+      maro_not_loaded: ["MARO nicht geladen"],
+      maro_not_installed: ["MARO nicht installiert"],
+      disabled: ["Deaktiviert"],
+    },
+  };
+
   class MahlkoenigGbsCard extends MahlkoenigBaseCard {
     constructor() {
       super(15000);
@@ -637,6 +650,28 @@
 
     static getStubConfig() {
       return { title: "Grind-by-Sync (Local M2M)" };
+    }
+
+    _tracksEntity(id, meta) {
+      if (meta?.platform === "maro_model_1") {
+        return meta.translation_key === "cloud_available" ||
+          (!meta.translation_key && id.endsWith("_cloud_available"));
+      }
+      return super._tracksEntity(id, meta) ||
+        (!meta && /^binary_sensor\.(?:[a-z0-9_]+_)?maro_model_1_cloud_available$/.test(id));
+    }
+
+    _renderMaroSync() {
+      const o = this._data;
+      const status = o.maro_sync_status || o.gbs?.maro_sync_status;
+      const language = (this._hass?.language || this._hass?.locale?.language)?.split("-")[0];
+      const messages = MARO_SYNC_MESSAGES[language] || MARO_SYNC_MESSAGES.en;
+      const [hint, help] = Object.hasOwn(messages, status) ? messages[status] : ["–"];
+      this.shadowRoot.getElementById("maro-switch").textContent = o.maro_auto_sync ? "ON" : "OFF";
+      this.shadowRoot.getElementById("maro-hint").textContent = hint;
+      const notice = this.shadowRoot.getElementById("maro-help");
+      notice.hidden = !o.maro_auto_sync || !help;
+      notice.textContent = notice.hidden ? "" : help;
     }
 
     async _runAction(action) {
@@ -691,6 +726,7 @@
       if (this._displayedEntry === o.entry_id && canSend &&
           (activeId === "mk-time" || activeId === "mk-weight")) {
         this._deferredRender = true;
+        this._renderMaroSync();
         return;
       }
       this._deferredRender = false;
@@ -705,21 +741,7 @@
       const gbs = o?.gbs || {};
       const phase = paths.gbs_enabled ? (gbs.phase || "idle") : "disabled";
       const maroShot = o?.last_maro_shot;
-      const syncStatus = o?.maro_sync_status || gbs.maro_sync_status || "";
-      const syncHintMap = {
-        ready_hybrid: "Hybrid ready",
-        ready_cloud: "Cloud ready",
-        maro_local_only: "Local-only (needs Hybrid)",
-        maro_not_loaded: "MARO not loaded",
-        maro_not_installed: "MARO not installed",
-        disabled: "Disabled",
-      };
-      const syncHint =
-        syncStatus === "maro_local_only" || syncStatus === "maro_not_loaded" || syncStatus === "disabled"
-          ? syncHintMap[syncStatus]
-          : o?.local_wss?.gbs_predicted_um != null
-            ? `Pred ${fmt(o.local_wss.gbs_predicted_um, 1, " µm")}`
-            : syncHintMap[syncStatus] || "Closed-loop GbS";
+      const prediction = o.local_wss?.gbs_predicted_um;
       const recent = Array.isArray(gbs.recent_shots) ? gbs.recent_shots.slice(0, 5) : [];
 
       const phaseCls =
@@ -836,6 +858,7 @@
               <div class="k">Target Yield</div>
               <div class="v">${esc(fmt(gbs.target_weight_g, 1, " g"))}</div>
               <div class="hint">Filter ${esc(gbs.filter_id || "–")}</div>
+              ${prediction != null ? `<div class="hint">Predicted grind ${esc(fmt(prediction, 1, " µm"))}</div>` : ""}
             </div>
             <div class="tile">
               <div class="k">Last Sent</div>
@@ -844,21 +867,12 @@
             </div>
             <div class="tile">
               <div class="k">MARO Auto-Sync</div>
-              <div class="v">${o?.maro_auto_sync ? "ON" : "OFF"}</div>
-              <div class="hint">${esc(syncHint)}</div>
+              <div class="v" id="maro-switch"></div>
+              <div class="hint" id="maro-hint"></div>
             </div>
           </div>
 
-          ${
-            o?.maro_auto_sync && syncStatus === "maro_local_only"
-              ? `<div class="warn-box">
-                  <strong>MARO Model 1 is in Local-Only mode:</strong>
-                  MARO's local Firmware 2.2 API does not report shot weight (yield_g).
-                  Enable <strong>Hybrid mode</strong> in <em>MARO Model 1 → Reconfigure</em>
-                  for automatic MARO → E64 WS sync, or pair a local Bluetooth scale via blueprint.
-                </div>`
-              : ""
-          }
+          <div id="maro-help" class="warn-box" role="status" hidden></div>
 
           ${
             maroShot
@@ -907,6 +921,7 @@
         </ha-card>
       `;
 
+      this._renderMaroSync();
       const timeEl = this.shadowRoot.getElementById("mk-time");
       const weightEl = this.shadowRoot.getElementById("mk-weight");
       const form = this.shadowRoot.querySelector("form");
