@@ -81,6 +81,15 @@ works with stock firmware. You can combine three connection paths.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mahlkoenig_e64_ws)
 
+### Setting up Grind-by-Sync
+
+1. In Home Assistant, enable **Local Grind-by-Sync**. Enter the **grinder's** IP address or hostname when prompted. If you use local WSS, both connections share its address. A DHCP reservation keeps the grinder's IP stable.
+2. Leave the listening address at `0.0.0.0` for all IPv4 interfaces or select a local Home Assistant interface. The grinder contacts port 80 by default.
+3. On the E64 WS, open **Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host** and enter **Home Assistant's** LAN IP address.
+4. Check that **GbS grinder connected** turns on. The listener checks the source IP of each connection. Port forwarding must preserve that address. Forwarded HTTP headers are ignored. Keep the listener on your local network.
+
+**Upgrading from v1.2.5 or earlier** — If no grinder address is saved, Grind-by-Sync pauses until you enter it under **Settings → System → Repairs** or **Reconfigure → Local Grind-by-Sync**. Other configured connections keep working.
+
 ### Reconfiguring & Privacy
 - Open **Settings → Devices & Services → Mahlkönig E64 WS → ⋮ → Reconfigure** at any time to enable, update, or disable Sync Cloud, Local Grind-by-Sync, or Local On-Grinder HTTPS/WSS without losing Recorder history.
 - **Privacy-Preserving Diagnostics:** **⋮ → Download diagnostics** exports only a strict technical allowlist (zero credentials, emails, SSIDs, BSSIDs, tokens, IDs, names, serial numbers, MACs, IPs, or raw DB/cloud payloads).

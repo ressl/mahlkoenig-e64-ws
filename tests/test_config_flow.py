@@ -12,9 +12,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from homeassistant import config_entries
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -131,11 +134,120 @@ async def test_config_flow_requires_at_least_one_mode(hass: HomeAssistant) -> No
     assert result["errors"] == {"base": "no_mode_selected"}
 
 
+async def test_gbs_only_requires_grinder_address(hass: HomeAssistant) -> None:
+    """Configure a local-only grinder with no WSS login or cloud account."""
+    manager = hass.config_entries.flow
+    result = await manager.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await manager.async_configure(
+        result["flow_id"],
+        {CONF_ENABLE_CLOUD: False, CONF_ENABLE_GBS: True, CONF_ENABLE_LOCAL_WSS: False},
+    )
+    assert result["step_id"] == "gbs"
+    assert CONF_LOCAL_HOST in result["data_schema"].schema
+    for invalid in ("", "0.0.0.0", "::", "bad host", "192.0.2.999", "bad..local"):
+        result = await manager.async_configure(result["flow_id"], {CONF_LOCAL_HOST: invalid})
+        assert result["errors"] == {CONF_LOCAL_HOST: "invalid_host"}
+    with patch("custom_components.mahlkoenig_e64_ws.async_setup_entry", return_value=True):
+        done = await manager.async_configure(
+            result["flow_id"],
+            {CONF_LOCAL_HOST: " Grinder.Example ", CONF_GBS_BIND_HOST: "192.0.2.10"},
+        )
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert done["data"][CONF_LOCAL_HOST] == "grinder.example"
+    assert done["data"][CONF_GBS_BIND_HOST] == "192.0.2.10"
+    assert CONF_LOCAL_PASSWORD not in done["data"]
+
+
+async def test_gbs_reconfigure_shares_wss_host_and_keeps_it_on_disable(hass: HomeAssistant) -> None:
+    """Only WSS can change the common address while both paths are active."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_LOCAL_HOST: "192.0.2.20",
+            CONF_ENABLE_LOCAL_WSS: True,
+            CONF_LOCAL_PASSWORD: "test-password",
+            CONF_ENABLE_GBS: False,
+        },
+        options={CONF_GBS_BIND_HOST: "192.0.2.12"},
+    )
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.flow
+    context = {"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    with patch("custom_components.mahlkoenig_e64_ws.async_setup_entry", return_value=True):
+        menu = await manager.async_init(DOMAIN, context=context.copy())
+        form = await manager.async_configure(menu["flow_id"], {"next_step_id": "gbs"})
+        assert CONF_LOCAL_HOST not in form["data_schema"].schema
+        await manager.async_configure(form["flow_id"], {CONF_GBS_BIND_HOST: "192.0.2.10"})
+        assert entry.data[CONF_LOCAL_HOST] == "192.0.2.20"
+        assert entry.data[CONF_GBS_BIND_HOST] == "192.0.2.10"
+        assert CONF_GBS_BIND_HOST not in entry.options
+        menu = await manager.async_init(DOMAIN, context=context.copy())
+        form = await manager.async_configure(menu["flow_id"], {"next_step_id": "disable_local_wss"})
+        await manager.async_configure(form["flow_id"], {})
+        assert not entry.data[CONF_ENABLE_LOCAL_WSS]
+        assert CONF_LOCAL_PASSWORD not in entry.data
+        assert entry.data[CONF_LOCAL_HOST] == "192.0.2.20"
+        menu = await manager.async_init(DOMAIN, context=context.copy())
+        form = await manager.async_configure(menu["flow_id"], {"next_step_id": "gbs"})
+        assert form["data_schema"]({})[CONF_LOCAL_HOST] == "192.0.2.20"
+        await manager.async_configure(form["flow_id"], {CONF_LOCAL_HOST: "192.0.2.21"})
+        assert entry.data[CONF_LOCAL_HOST] == "192.0.2.21"
+
+
+async def test_gbs_legacy_repair(hass: HomeAssistant, socket_enabled: None) -> None:
+    """Pause an old entry until its owner configures the grinder in Repairs."""
+    assert await async_setup_component(hass, "repairs", {})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="gbs_80",
+        data={CONF_GBS_PORT: 0, CONF_GBS_BIND_HOST: "127.0.0.1"},
+        options={CONF_ENABLE_GBS: True},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.gbs_server.running
+    assert not entry.runtime_data.gbs_enabled
+    registry = ir.async_get(hass)
+    issue_id = f"gbs_host_required_{entry.entry_id}"
+    assert registry.async_get_issue(DOMAIN, issue_id).is_fixable
+    assert registry.async_get_issue(DOMAIN, f"gbs_port_bind_failed_{entry.entry_id}") is None
+    manager = repairs_flow_manager(hass)
+    result = await manager.async_init(
+        DOMAIN, context={"issue_id": issue_id}, data={"issue_id": issue_id}
+    )
+    assert result["type"] is FlowResultType.FORM
+    result = await manager.async_configure(result["flow_id"], {CONF_LOCAL_HOST: "0.0.0.0"})
+    assert result["errors"] == {CONF_LOCAL_HOST: "invalid_host"}
+    assert not entry.runtime_data.gbs_server.running
+    result = await manager.async_configure(result["flow_id"], {CONF_LOCAL_HOST: "192.0.2.20"})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.runtime_data.gbs_server.running
+    assert entry.runtime_data.gbs_server.grinder_host == "192.0.2.20"
+    assert entry.unique_id == "gbs_80"
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_require_host_and_keep_one_path(hass: HomeAssistant) -> None:
+    """Options must not leave GbS unconfigured or disable every path."""
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_ENABLE_GBS: True})
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.options
+    form = await manager.async_init(entry.entry_id)
+    result = await manager.async_configure(form["flow_id"], {CONF_ENABLE_GBS: True})
+    assert result["errors"] == {CONF_ENABLE_GBS: "gbs_host_required"}
+    result = await manager.async_configure(form["flow_id"], {CONF_ENABLE_GBS: False})
+    assert result["errors"] == {"base": "no_mode_selected"}
+    assert not entry.options
+
+
 @pytest.mark.asyncio
 async def test_config_flow_all_three_paths(
     hass: HomeAssistant, sample_device: dict[str, Any]
 ) -> None:
-    """Verify walking through user -> cloud -> gbs -> local_wss creates a unified entry."""
+    """Verify walking through user -> cloud -> local_wss -> gbs creates a unified entry."""
     discovery = SyncDiscoveryResult(
         company_id=1001,
         stores=[{"storeId": 3868, "info": {"name": "Home Bar"}}],
@@ -188,18 +300,6 @@ async def test_config_flow_all_three_paths(
                 CONF_STORE_ID: "",
             },
         )
-        assert res["step_id"] == "gbs"
-
-        res = await hass.config_entries.flow.async_configure(
-            res["flow_id"],
-            {
-                CONF_GBS_BIND_HOST: "0.0.0.0",
-                CONF_GBS_PORT: 8088,
-                CONF_MARO_AUTO_SYNC: True,
-                CONF_GBS_FINISHING_HOLD: 6.0,
-                CONF_GBS_SHOT_WINDOW: 180,
-            },
-        )
         assert res["step_id"] == "local_wss"
 
         res = await hass.config_entries.flow.async_configure(
@@ -219,7 +319,19 @@ async def test_config_flow_all_three_paths(
         )
 
         res = await hass.config_entries.flow.async_configure(res["flow_id"], {})
+        assert res["step_id"] == "gbs"
+        assert CONF_LOCAL_HOST not in res["data_schema"].schema
 
+        res = await hass.config_entries.flow.async_configure(
+            res["flow_id"],
+            {
+                CONF_GBS_BIND_HOST: "0.0.0.0",
+                CONF_GBS_PORT: 8088,
+                CONF_MARO_AUTO_SYNC: True,
+                CONF_GBS_FINISHING_HOLD: 6.0,
+                CONF_GBS_SHOT_WINDOW: 180,
+            },
+        )
     assert res["type"] is FlowResultType.CREATE_ENTRY
     assert res["data"][CONF_STORE_ID] == 3868
     assert res["data"][CONF_COMPANY_ID] == 1001
@@ -337,6 +449,7 @@ async def test_options_flow_updates_settings(hass: HomeAssistant) -> None:
             CONF_ENABLE_CLOUD: False,
             CONF_ENABLE_GBS: True,
             CONF_GBS_PORT: 8088,
+            CONF_LOCAL_HOST: "192.0.2.22",
             CONF_MARO_AUTO_SYNC: True,
         },
     )

@@ -66,6 +66,7 @@ from .const import (
     LOCAL_DEFAULT_ROLE,
     LOCAL_WSS_DEFAULT_PORT,
 )
+from .local_host import sanitize_local_host
 from .local_session import local_flow_session
 from .local_wss import (
     E64WsLocalWssClient,
@@ -73,7 +74,6 @@ from .local_wss import (
     LocalWssCertificateError,
     LocalWssError,
     LocalWssSnapshot,
-    sanitize_local_host,
 )
 from .sync_api import (
     MahlkoenigApiError,
@@ -319,7 +319,8 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                 reason="reauth_successful",
             )
 
-        order = ["user", "cloud", "gbs", "local_wss"]
+        # Configure the grinder once, then reuse its verified WSS host for GbS.
+        order = ["user", "cloud", "local_wss", "gbs"]
         start_idx = order.index(completed_step) + 1 if completed_step in order else len(order)
 
         for step in order[start_idx:]:
@@ -467,7 +468,7 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         return self.async_show_form(step_id="cloud_select", data_schema=vol.Schema(fields))
 
-    # ── Step 3: Local Grind-by-Sync (Xenia M2M Server) ───────────────────────
+    # ── Local Grind-by-Sync (Xenia M2M Server) ───────────────────────────────
 
     async def async_step_gbs(
         self, user_input: dict[str, Any] | None = None
@@ -475,11 +476,19 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
         """Configure or update the embedded local Grind-by-Sync ('Xenia') HTTP server."""
         active = self._active_entry()
         opts = active.options if active else {}
-        data = active.data if active else {}
+        data = active.data if active else self._data
+        host = sanitize_local_host(str(data.get(CONF_LOCAL_HOST) or ""))
+        reuse_wss_host = bool(data.get(CONF_ENABLE_LOCAL_WSS) and host)
+        errors: dict[str, str] = {}
+        if user_input is not None and not reuse_wss_host:
+            host = sanitize_local_host(str(user_input.get(CONF_LOCAL_HOST) or ""))
+            if not host:
+                errors[CONF_LOCAL_HOST] = "invalid_host"
 
-        if user_input is not None:
+        if user_input is not None and not errors:
             gbs_updates = {
                 CONF_ENABLE_GBS: True,
+                CONF_LOCAL_HOST: host,
                 CONF_GBS_BIND_HOST: str(
                     user_input.get(CONF_GBS_BIND_HOST) or DEFAULT_GBS_BIND_HOST
                 ).strip(),
@@ -494,13 +503,15 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             if self._reconfigure_entry is not None:
                 merged_data = {**self._reconfigure_entry.data, **gbs_updates}
                 merged_opts = {
-                    **self._reconfigure_entry.options,
+                    **opts,
                     CONF_ENABLE_GBS: True,
                     CONF_GBS_PORT: gbs_updates[CONF_GBS_PORT],
                     CONF_MARO_AUTO_SYNC: gbs_updates[CONF_MARO_AUTO_SYNC],
                     CONF_GBS_FINISHING_HOLD: gbs_updates[CONF_GBS_FINISHING_HOLD],
                     CONF_GBS_SHOT_WINDOW: gbs_updates[CONF_GBS_SHOT_WINDOW],
                 }
+                # An older bind address in options must not override the new one.
+                merged_opts.pop(CONF_GBS_BIND_HOST, None)
                 return self.async_update_reload_and_abort(
                     self._reconfigure_entry,
                     data=merged_data,
@@ -510,8 +521,10 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data.update(gbs_updates)
             return await self._async_next_step("gbs")
 
+        host_fields = {} if reuse_wss_host else {vol.Required(CONF_LOCAL_HOST, default=host): str}
         schema = vol.Schema(
             {
+                **host_fields,
                 vol.Required(
                     CONF_GBS_BIND_HOST,
                     default=opts.get(
@@ -548,9 +561,11 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                 ): str,
             }
         )
-        return self.async_show_form(step_id="gbs", data_schema=schema)
+        if user_input:
+            schema = self.add_suggested_values_to_schema(schema, user_input)
+        return self.async_show_form(step_id="gbs", data_schema=schema, errors=errors)
 
-    # ── Step 4: Local On-Grinder HTTPS / WSS Live Telemetry + TOFU Pinning ───
+    # ── Local On-Grinder HTTPS / WSS Live Telemetry + TOFU Pinning ───────────
 
     async def _async_test_and_store_local_wss(
         self,
@@ -877,6 +892,11 @@ class MahlkoenigE64WsConfigFlow(ConfigFlow, domain=DOMAIN):
                 if k not in _LOCAL_WSS_DATA_KEYS
             }
             updated[CONF_ENABLE_LOCAL_WSS] = False
+            entry = self._reconfigure_entry
+            if entry.options.get(CONF_ENABLE_GBS, entry.data.get(CONF_ENABLE_GBS)) and (
+                host := entry.data.get(CONF_LOCAL_HOST)
+            ):
+                updated[CONF_LOCAL_HOST] = host
             return self.async_update_reload_and_abort(
                 self._reconfigure_entry,
                 data=updated,
@@ -955,11 +975,19 @@ class MahlkoenigE64WsOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Edit integration options."""
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
-
         opts = self.config_entry.options
         data = self.config_entry.data
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not _entry_path_count(data, user_input):
+                errors["base"] = "no_mode_selected"
+            elif user_input.get(CONF_ENABLE_GBS) and not sanitize_local_host(
+                str(data.get(CONF_LOCAL_HOST) or "")
+            ):
+                errors[CONF_ENABLE_GBS] = "gbs_host_required"
+            else:
+                return self.async_create_entry(title="", data=user_input)
+            opts = user_input
         schema = vol.Schema(
             {
                 vol.Required(
@@ -1014,4 +1042,4 @@ class MahlkoenigE64WsOptionsFlow(OptionsFlowWithReload):
                 ): bool,
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -82,6 +82,10 @@ def _gbs_bind_issue_id(entry: ConfigEntry) -> str:
     return f"gbs_port_bind_failed_{entry.entry_id}"
 
 
+def _gbs_host_issue_id(entry: ConfigEntry) -> str:
+    return f"gbs_host_required_{entry.entry_id}"
+
+
 def _clear_local_wss_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clear all local WSS Repair issues for this config entry."""
     ir.async_delete_issue(hass, DOMAIN, _cert_expiring_issue_id(entry))
@@ -93,6 +97,7 @@ def _clear_all_entry_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove all Repair issues belonging to this config entry."""
     _clear_local_wss_issues(hass, entry)
     ir.async_delete_issue(hass, DOMAIN, _gbs_bind_issue_id(entry))
+    ir.async_delete_issue(hass, DOMAIN, _gbs_host_issue_id(entry))
 
 
 @callback
@@ -246,6 +251,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEnt
         local_wss=local_wss,
     )
 
+    if coordinator.gbs_requires_host:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            _gbs_host_issue_id(entry),
+            is_fixable=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="gbs_host_required",
+            translation_placeholders={"name": entry.title},
+            data={"entry_id": entry.entry_id},
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, _gbs_host_issue_id(entry))
     if not coordinator.gbs_enabled:
         ir.async_delete_issue(hass, DOMAIN, _gbs_bind_issue_id(entry))
 

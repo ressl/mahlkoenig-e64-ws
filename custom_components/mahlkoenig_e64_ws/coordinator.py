@@ -54,6 +54,7 @@ from .const import (
     CONF_GBS_PORT,
     CONF_GBS_SHOT_WINDOW,
     CONF_LOCAL_CERTIFICATE,
+    CONF_LOCAL_HOST,
     CONF_LOCAL_WSS_LIVE_POLL,
     CONF_MARO_AUTO_SYNC,
     CONF_SCAN_INTERVAL,
@@ -205,7 +206,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         self.cloud_enabled = (
             bool(config_entry.data.get(CONF_ENABLE_CLOUD, False)) and sync_api is not None
         )
-        self.gbs_enabled = bool(
+        gbs_requested = bool(
             config_entry.options.get(
                 CONF_ENABLE_GBS, config_entry.data.get(CONF_ENABLE_GBS, False)
             )
@@ -305,6 +306,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         )
         self.gbs_server = LocalGbsHttpServer(
             self.gbs_machine,
+            grinder_host=str(config_entry.data.get(CONF_LOCAL_HOST) or ""),
             bind_host=self.gbs_bind_host,
             port=self.gbs_port,
             accept_browser_headers=bool(
@@ -314,6 +316,10 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
             on_grind_result=self._handle_gbs_grind,
             on_brew_start=self._handle_gbs_brew_start,
         )
+        # Legacy GbS-only entries have no grinder address. Keep unrelated paths
+        # available while the user supplies it through Repairs or Reconfigure.
+        self.gbs_requires_host = gbs_requested and not self.gbs_server.grinder_host
+        self.gbs_enabled = gbs_requested and not self.gbs_requires_host
         self._last_poll_notify_mono: float = 0.0
         self._unsub_maro_listener: CALLBACK_TYPE | None = None
         self._unsub_maro_status_listener: CALLBACK_TYPE | None = None

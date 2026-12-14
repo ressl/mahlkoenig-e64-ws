@@ -40,9 +40,10 @@
       },
       "gbs": {
         "title": "Lokales Grind-by-Sync („Xenia“-M2M-Server)",
-        "description": "Öffne an der E64 WS: Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host und trage dort die lokale IP-Adresse deines Home Assistant ein. Die Mühle fragt Port 80 alle 2 Sekunden ab. Mit MARO Auto-Sync werden Shots der MARO Model 1 automatisch an die Mühle gesendet.",
+        "description": "Nur die konfigurierte Mühle darf auf Grind-by-Sync zugreifen. Gib bei Bedarf ihre IP-Adresse oder ihren Hostnamen ein. Wenn lokales WSS aktiv ist, wird diese Adresse automatisch übernommen.\n\nÖffne an der E64 WS den Menüpunkt Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host. Trage dort die lokale IP-Adresse von Home Assistant ein.",
         "data": {
-          "gbs_bind_host": "Bind-Adresse",
+          "local_host": "IP-Adresse oder Hostname der Mühle",
+          "gbs_bind_host": "Lokale Adresse von Home Assistant (0.0.0.0 für alle IPv4-Schnittstellen)",
           "gbs_port": "HTTP-Port (E64 WS nutzt standardmäßig 80)",
           "maro_auto_sync": "MARO Model 1 Shots automatisch synchronisieren (maro_model_1_new_shot)",
           "gbs_finishing_hold": "Haltezeit für ACTIVE FINISHING (s)",
@@ -90,7 +91,7 @@
       },
       "disable_local_wss": {
         "title": "Lokales On-Grinder WSS deaktivieren",
-        "description": "Bestätige das Entfernen von Host, Passwort und gepinntem TLS-Zertifikat für das lokale WSS. Deine anderen aktiven Verbindungswege bleiben erhalten."
+        "description": "Passwort und gespeichertes TLS-Zertifikat für das lokale WSS entfernen? Wenn Grind-by-Sync aktiv ist, bleibt die Adresse der Mühle dafür gespeichert."
       },
       "reauth_menu": {
         "title": "Mahlkönig E64 WS erneut anmelden",
@@ -144,6 +145,10 @@
           "gbs_accept_browser_headers": "Browser-Header (Origin/Sec-Fetch) am GbS-Port erlauben"
         }
       }
+    },
+    "error": {
+      "no_mode_selected": "Lass mindestens eine Verbindung aktiviert.",
+      "gbs_host_required": "Trage zuerst unter Neu konfigurieren → Lokales Grind-by-Sync die Adresse der Mühle ein."
     }
   },
   "entity": {
@@ -335,9 +340,29 @@
         }
       }
     },
+    "gbs_host_required": {
+      "title": "Mühlenadresse für Grind-by-Sync festlegen ({name})",
+      "fix_flow": {
+        "step": {
+          "init": {
+            "title": "Adresse der Mühle festlegen",
+            "description": "Grind-by-Sync ist für **{name}** pausiert. Gib die IP-Adresse oder den Hostnamen der E64 WS ein, damit nur die Mühle eine Verbindung herstellen kann. Mit einer DHCP-Reservierung behält die Mühle ihre Adresse.",
+            "data": {
+              "local_host": "IP-Adresse oder Hostname der Mühle"
+            }
+          }
+        },
+        "error": {
+          "invalid_host": "Gib eine gültige IP-Adresse oder einen gültigen Hostnamen der Mühle ein."
+        },
+        "abort": {
+          "no_longer_needed": "Dieser Eintrag benötigt keine Mühlenadresse mehr."
+        }
+      }
+    },
     "gbs_port_bind_failed": {
       "title": "Lokaler Grind-by-Sync Server konnte Port {port} nicht binden",
-      "description": "Der integrierte Grind-by-Sync („Xenia“-M2M) HTTP-Server für **{name}** konnte Port **{port}** nicht öffnen (`{error}`). Gib Port {port} frei oder wähle unter **Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Konfigurieren** einen freien Port und leite `/api/v2/*` per Reverse Proxy weiter."
+      "description": "Der Grind-by-Sync-Server für **{name}** konnte Port **{port}** nicht öffnen (`{error}`). Gib den Port frei oder wähle unter **Einstellungen → Geräte & Dienste → Mahlkönig E64 WS → Konfigurieren** einen anderen Port. Bei einer Portweiterleitung muss die Quell-IP der Mühle erhalten bleiben."
     }
   }
 }

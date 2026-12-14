@@ -1,4 +1,4 @@
-"""Fixable Home Assistant Repairs flow with inline TLS TOFU pinning for Mahlkönig E64 WS."""
+"""Home Assistant Repairs for the grinder address and TLS certificate."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from homeassistant.helpers import issue_registry as ir
 import voluptuous as vol
 
 from .const import (
+    CONF_ENABLE_GBS,
     CONF_ENABLE_LOCAL_WSS,
     CONF_LOCAL_CERTIFICATE,
     CONF_LOCAL_HOST,
@@ -24,6 +25,7 @@ from .const import (
     LOCAL_DEFAULT_ROLE,
     LOCAL_WSS_DEFAULT_PORT,
 )
+from .local_host import sanitize_local_host
 from .local_session import local_flow_session
 from .local_wss import (
     E64WsLocalWssClient,
@@ -45,13 +47,44 @@ from .tls import (
 _LOGGER = logging.getLogger(__name__)
 
 
+class GbsHostRepairFlow(RepairsFlow):
+    """Collect the grinder address missing from older Grind-by-Sync entries."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Check the current entry again on submit in case it changed while the form was open."""
+        entry_id = str((self.data or {}).get("entry_id") or "")
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        if (
+            not entry
+            or entry.domain != DOMAIN
+            or not entry.options.get(CONF_ENABLE_GBS, entry.data.get(CONF_ENABLE_GBS))
+            or sanitize_local_host(str(entry.data.get(CONF_LOCAL_HOST) or ""))
+        ):
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            return self.async_abort(reason="no_longer_needed")
+
+        errors: dict[str, str] = {}
+        if user_input is not None and CONF_LOCAL_HOST in user_input:
+            if host := sanitize_local_host(user_input[CONF_LOCAL_HOST]):
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_LOCAL_HOST: host}
+                )
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_create_entry(title="", data={})
+            errors[CONF_LOCAL_HOST] = "invalid_host"
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema({vol.Required(CONF_LOCAL_HOST): str}),
+            description_placeholders={"name": entry.title},
+            errors=errors,
+        )
+
+
 class E64WsCertificateRepairFlow(RepairsFlow):
     """Inline TOFU Repairs flow displaying every live grinder certificate before pinning."""
 
-    def __init__(self, issue_id: str, data: dict[str, str | int | float | None] | None) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.issue_id = issue_id
-        self.data = data
         self._entry: ConfigEntry | None = None
         self._fetched: list[FetchedCertificate] | None = None
         self._old_fingerprints: set[str] = set()
@@ -205,5 +238,7 @@ async def async_create_fix_flow(
     issue_id: str,
     data: dict[str, str | int | float | None] | None,
 ) -> RepairsFlow:
-    """Create a fix flow for fixable Mahlkönig E64 WS TLS certificate issues."""
-    return E64WsCertificateRepairFlow(issue_id, data)
+    """Create the fix flow for the reported issue."""
+    if issue_id.startswith("gbs_host_required_"):
+        return GbsHostRepairFlow()
+    return E64WsCertificateRepairFlow()

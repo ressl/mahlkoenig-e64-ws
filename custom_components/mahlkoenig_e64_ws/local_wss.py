@@ -23,7 +23,6 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-import ipaddress
 import json
 import logging
 import re
@@ -56,6 +55,7 @@ from .const import (
     LOCAL_WSS_ACTIVE_POLL_S,
     LOCAL_WSS_DEFAULT_PORT,
 )
+from .local_host import sanitize_local_host, url_host
 
 if TYPE_CHECKING:
     from .local_db import LocalDatabaseSnapshot
@@ -71,7 +71,6 @@ _FW_VER_RE = re.compile(r"V(\d{2})\.(\d{2})\s+build\s+#(\d{1,4})", re.IGNORECASE
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _VERSION_HTML_MAX_CHARS = 16 * 1024
-_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 _RESERVED_DEV_ACTION_KEYS = frozenset(
     {"actiontype", "type", "msgid", "refid", "authorization", "token", "sessionid"}
 )
@@ -207,64 +206,6 @@ class LocalWssSnapshot:
     last_error: str | None = None
 
 
-def sanitize_local_host(raw_host: str) -> str:
-    """Strip accidental URL schemes, paths, ports, or whitespace and reject unsafe host strings."""
-    host = raw_host.strip()
-    for prefix in ("https://", "http://", "wss://", "ws://"):
-        if host.lower().startswith(prefix):
-            host = host[len(prefix) :]
-            break
-    for sep in ("/", "?", "#"):
-        host = host.split(sep, 1)[0]
-    host = host.strip()
-    if not host or "@" in host or any(ch.isspace() for ch in host):
-        return ""
-
-    # Bracketed IPv6 e.g. "[fe80::1]:443" -> "fe80::1"
-    if host.startswith("["):
-        end = host.find("]")
-        if end == -1:
-            return ""
-        inner = host[1:end]
-        try:
-            ipaddress.ip_address(inner)
-            return inner
-        except ValueError:
-            return ""
-
-    # Bare IPv6 address (contains multiple colons)
-    if host.count(":") > 1:
-        try:
-            ipaddress.ip_address(host)
-            return host
-        except ValueError:
-            return ""
-
-    # Strip optional ":port" on IPv4 or hostname
-    if ":" in host:
-        maybe_host, maybe_port = host.rsplit(":", 1)
-        if maybe_port.isdigit():
-            host = maybe_host
-        else:
-            return ""
-
-    try:
-        ipaddress.ip_address(host)
-        return host
-    except ValueError:
-        pass
-    if _HOSTNAME_RE.match(host):
-        return host
-    return ""
-
-
-def _url_host(host: str) -> str:
-    """Format a sanitized host for URL interpolation (brackets IPv6 literals)."""
-    if ":" in host and not host.startswith("["):
-        return f"[{host}]"
-    return host
-
-
 def _extract_phpsessid(resp: aiohttp.ClientResponse) -> str | None:
     """Extract PHPSESSID cookie from Set-Cookie headers or aiohttp response cookies."""
     for raw_cookie in resp.headers.getall("Set-Cookie", []):
@@ -311,10 +252,10 @@ class E64WsLocalWssClient:
         self._auth_lock = asyncio.Lock()
 
     def _base_https(self, path: str) -> str:
-        return f"https://{_url_host(self.host)}{path}"
+        return f"https://{url_host(self.host)}{path}"
 
     def _base_wss(self, token: str) -> str:
-        return f"wss://{_url_host(self.host)}:{self.wss_port}/?token={token}"
+        return f"wss://{url_host(self.host)}:{self.wss_port}/?token={token}"
 
     def _ssl_param(self) -> ssl.SSLContext | bool:
         if self._ssl_context is not None:

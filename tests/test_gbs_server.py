@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+from unittest.mock import AsyncMock, Mock, patch
+
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
@@ -104,6 +108,7 @@ async def test_gbs_http_server_routes_and_security_guards(socket_enabled: None) 
     sm = GbsStateMachine()
     server = LocalGbsHttpServer(
         sm,
+        grinder_host="127.0.0.1",
         on_poll=lambda: events.append("poll"),
         on_grind_result=lambda r: events.append(f"grind:{r.target_weight_g}"),
         on_brew_start=lambda sid: events.append(f"start:{sid}"),
@@ -149,3 +154,89 @@ async def test_gbs_http_server_routes_and_security_guards(socket_enabled: None) 
     assert "grind:36.0" in events
     assert "start:9" in events
     assert sm.is_connected() is True
+
+
+@pytest.mark.parametrize("accept_browser_headers", [False, True])
+async def test_gbs_rejects_other_peers_before_accessing_state(
+    socket_enabled: None, accept_browser_headers: bool
+) -> None:
+    """All routes check the actual remote address before reading or changing anything."""
+    state = GbsStateMachine()
+    state.note_poll("192.0.2.20")
+    state.report_shot(duration_s=27, weight_g=36)
+    before = vars(state).copy()
+    callback = Mock()
+    server = LocalGbsHttpServer(
+        state,
+        grinder_host="192.0.2.20",
+        accept_browser_headers=accept_browser_headers,
+        on_poll=callback,
+        on_grind_result=callback,
+        on_brew_start=callback,
+    )
+    async with TestClient(TestServer(server.build_app())) as client:
+        for method, path in (
+            ("GET", GBS_PATH_MACHINE),
+            ("GET", GBS_PATH_MAKO),
+            ("POST", GBS_PATH_BREWRATIO),
+            ("POST", GBS_PATH_SCRIPTS_EXECUTE),
+            ("GET", "/api/v2/other"),
+        ):
+            response = await client.request(
+                method, path, headers={"X-Forwarded-For": "192.0.2.20"}
+            )
+            assert response.status == 403
+            assert await response.text() == "Forbidden"
+        response = await client.post(GBS_PATH_BREWRATIO, data=b"x" * 5000)
+        assert response.status == 403
+    assert vars(state) == before
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("remote", [None, "", "grinder.example", "192.0.2.21"])
+async def test_gbs_rejects_missing_or_unmatched_peer_without_reading(remote: str | None) -> None:
+    """A missing or unrecognized socket address always fails closed."""
+    server = LocalGbsHttpServer(GbsStateMachine(), grinder_host="192.0.2.20")
+    request = Mock(remote=remote, read=AsyncMock())
+    assert (await server._handle_request(request)).status == 403
+    request.read.assert_not_awaited()
+
+
+async def test_gbs_address_normalization_and_missing_configuration() -> None:
+    """IPs are compared as addresses and a missing host never opens a socket."""
+    server = LocalGbsHttpServer(GbsStateMachine(), grinder_host="192.0.2.20")
+    assert await server._is_grinder("::ffff:192.0.2.20")
+    server = LocalGbsHttpServer(GbsStateMachine(), grinder_host="[2001:db8::2]")
+    assert await server._is_grinder("2001:0db8:0000:0000:0000:0000:0000:0002")
+    assert not await server._is_grinder("2001:db8::3")
+    server = LocalGbsHttpServer(GbsStateMachine(), grinder_host="")
+    assert not await server.async_start()
+    assert not server.running
+    assert not await server._is_grinder("127.0.0.1")
+
+
+async def test_gbs_hostname_refresh_and_resolution_failure() -> None:
+    """Only current DNS answers count. Failed lookups stop access until DNS recovers."""
+    server = LocalGbsHttpServer(GbsStateMachine(), grinder_host="grinder.example")
+    loop = asyncio.get_running_loop()
+    answers = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.20", 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::2", 0, 0, 0)),
+    ]
+    with patch.object(loop, "getaddrinfo", new=AsyncMock(return_value=answers)) as lookup:
+        assert await asyncio.gather(
+            server._is_grinder("192.0.2.20"),
+            server._is_grinder("2001:db8::2"),
+            server._is_grinder("192.0.2.21"),
+        ) == [True, True, False]
+        lookup.assert_awaited_once_with("grinder.example", None, type=socket.SOCK_STREAM)
+        server._resolve_after = 0
+        lookup.side_effect = socket.gaierror("offline")
+        assert not await server._is_grinder("192.0.2.20")
+        assert not await server._is_grinder("2001:db8::2")
+        assert lookup.await_count == 2
+        server._resolve_after = 0
+        lookup.side_effect = None
+        lookup.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.21", 0))]
+        assert await server._is_grinder("192.0.2.21")
+        assert not await server._is_grinder("192.0.2.20")

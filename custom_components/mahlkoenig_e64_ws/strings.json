@@ -40,9 +40,10 @@
       },
       "gbs": {
         "title": "Local Grind-by-Sync ('Xenia' M2M Server)",
-        "description": "On your E64 WS open Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host and enter Home Assistant's LAN IP address. The grinder polls port 80 every 2 seconds. Enable MARO Auto-Sync to feed MARO Model 1 shots automatically.",
+        "description": "Only the configured grinder can use Grind-by-Sync. Enter its IP address or hostname if prompted. If local WSS is enabled, its address is used automatically.\n\nOn the E64 WS, open Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host. Enter the LAN IP address of Home Assistant there.",
         "data": {
-          "gbs_bind_host": "Bind Host",
+          "local_host": "Grinder IP address or hostname",
+          "gbs_bind_host": "Home Assistant listening address (0.0.0.0 for all IPv4 interfaces)",
           "gbs_port": "HTTP Port (E64 WS defaults to 80)",
           "maro_auto_sync": "Auto-Sync shots from MARO Model 1 (maro_model_1_new_shot)",
           "gbs_finishing_hold": "Finishing hold duration (s)",
@@ -90,7 +91,7 @@
       },
       "disable_local_wss": {
         "title": "Disable Local On-Grinder WSS",
-        "description": "Confirm removing Local On-Grinder WSS host, password, and pinned TLS certificate. Your other enabled paths will remain active."
+        "description": "Remove the local WSS password and pinned certificate? If Grind-by-Sync is enabled, it will keep using the grinder address."
       },
       "reauth_menu": {
         "title": "Re-authenticate Mahlkönig E64 WS",
@@ -144,6 +145,10 @@
           "gbs_accept_browser_headers": "Allow browser Origin/Sec-Fetch headers on GbS port"
         }
       }
+    },
+    "error": {
+      "no_mode_selected": "Keep at least one connection enabled.",
+      "gbs_host_required": "Use Reconfigure → Local Grind-by-Sync to enter the grinder address first."
     }
   },
   "entity": {
@@ -335,9 +340,29 @@
         }
       }
     },
+    "gbs_host_required": {
+      "title": "Set the grinder address for Grind-by-Sync ({name})",
+      "fix_flow": {
+        "step": {
+          "init": {
+            "title": "Set the grinder address",
+            "description": "Grind-by-Sync is paused for **{name}**. Enter the IP address or hostname of the E64 WS so only the grinder can connect. A DHCP reservation helps keep its address stable.",
+            "data": {
+              "local_host": "Grinder IP address or hostname"
+            }
+          }
+        },
+        "error": {
+          "invalid_host": "Enter a valid grinder IP address or hostname."
+        },
+        "abort": {
+          "no_longer_needed": "This entry no longer needs a grinder address."
+        }
+      }
+    },
     "gbs_port_bind_failed": {
       "title": "Local Grind-by-Sync server could not bind port {port}",
-      "description": "The embedded Grind-by-Sync ('Xenia' M2M) HTTP server for **{name}** could not bind port **{port}** (`{error}`). Free port {port} or select another port in **Settings → Devices & Services → Mahlkönig E64 WS → Configure** and reverse-proxy `/api/v2/*` to it."
+      "description": "The Grind-by-Sync server for **{name}** could not open port **{port}** (`{error}`). Free the port or select another one in **Settings → Devices & Services → Mahlkönig E64 WS → Configure**. Port forwarding must preserve the grinder's source IP address."
     }
   }
 }

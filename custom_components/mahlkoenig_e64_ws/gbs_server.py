@@ -15,13 +15,16 @@ its native Grind-by-Sync algorithm and motor-adjust its burrs for the next shot.
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
+from ipaddress import IPv4Address, IPv6Address
 import json
 import logging
+import socket
 import time
 from typing import Any
 
@@ -50,8 +53,12 @@ from .const import (
     GBS_TANK_LEVEL_EMPTY,
     GBS_TANK_LEVEL_FULL,
 )
+from .local_host import parse_ip, sanitize_local_host
 
 _LOGGER = logging.getLogger(__name__)
+_DNS_CACHE_SECONDS = 60
+_DNS_RETRY_SECONDS = 10
+_DNS_TIMEOUT_SECONDS = 3
 
 
 class MachineStatus(IntEnum):
@@ -428,6 +435,7 @@ class LocalGbsHttpServer:
         self,
         state_machine: GbsStateMachine,
         *,
+        grinder_host: str,
         bind_host: str = DEFAULT_GBS_BIND_HOST,
         port: int = DEFAULT_GBS_PORT,
         accept_browser_headers: bool = False,
@@ -436,6 +444,11 @@ class LocalGbsHttpServer:
         on_brew_start: Callable[[int | None], None] | None = None,
     ) -> None:
         self.state_machine = state_machine
+        self.grinder_host = sanitize_local_host(grinder_host)
+        self._grinder_ip = parse_ip(self.grinder_host)
+        self._resolved_ips: set[IPv4Address | IPv6Address] = set()
+        self._resolve_after = 0.0
+        self._resolve_lock = asyncio.Lock()
         self.bind_host = bind_host
         self.port = int(port)
         self.accept_browser_headers = accept_browser_headers
@@ -458,6 +471,9 @@ class LocalGbsHttpServer:
         """Start listening for the E64 WS. Returns False cleanly if port is unavailable."""
         if self.running:
             return True
+        if not self.grinder_host:
+            self.last_error = "Configure the grinder address before starting Grind-by-Sync"
+            return False
         app = self.build_app()
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -469,8 +485,7 @@ class LocalGbsHttpServer:
             self.running = False
             self.last_error = f"Could not bind GbS server on {self.bind_host}:{self.port}: {err}"
             _LOGGER.warning(
-                "%s. If port 80 is already in use on your host, choose another port in the "
-                "Mahlkönig E64 WS options and proxy /api/v2/* or free port 80.",
+                "%s. Free the port or choose another one in the Mahlkönig E64 WS options.",
                 self.last_error,
             )
             return False
@@ -493,9 +508,41 @@ class LocalGbsHttpServer:
         self._runner = None
         self._site = None
         self.running = False
+        self._resolved_ips.clear()
+        self._resolve_after = 0.0
+
+    async def _is_grinder(self, remote: str | None) -> bool:
+        """Match the socket peer against the configured grinder, never request headers."""
+        peer = parse_ip(remote)
+        if peer is None or not self.grinder_host:
+            return False
+        if self._grinder_ip is not None:
+            return peer == self._grinder_ip
+
+        # A grinder polls every two seconds. Share one lookup across concurrent
+        # requests and discard expired addresses even when resolution fails.
+        async with self._resolve_lock:
+            if time.monotonic() >= self._resolve_after:
+                try:
+                    async with asyncio.timeout(_DNS_TIMEOUT_SECONDS):
+                        results = await asyncio.get_running_loop().getaddrinfo(
+                            self.grinder_host, None, type=socket.SOCK_STREAM
+                        )
+                except (OSError, UnicodeError) as err:
+                    _LOGGER.debug("Could not resolve the configured GbS grinder: %s", err)
+                    results = []
+                self._resolved_ips = {
+                    ip for *_, addr in results if (ip := parse_ip(addr[0])) is not None
+                }
+                ttl = _DNS_CACHE_SECONDS if self._resolved_ips else _DNS_RETRY_SECONDS
+                self._resolve_after = time.monotonic() + ttl
+            return peer in self._resolved_ips
 
     async def _handle_request(self, request: web.Request) -> web.Response:
         """Handle all incoming HTTP requests on the grinder listener."""
+        peer = request.remote
+        if not await self._is_grinder(peer):
+            return web.Response(status=403, text="Forbidden")
         if not self.accept_browser_headers and (
             "Origin" in request.headers or "Sec-Fetch-Site" in request.headers
         ):
@@ -511,7 +558,6 @@ class LocalGbsHttpServer:
 
         path = request.path.rstrip("/") or "/"
         method = request.method.upper()
-        peer = request.remote
 
         if method == "GET" and path == GBS_PATH_MACHINE:
             self.state_machine.note_poll(peer)
@@ -550,7 +596,7 @@ class LocalGbsHttpServer:
                 self._on_brew_start(script_id)
             return web.json_response({})
 
-        # Unknown /api/v2/* or stray LAN probes receive empty JSON {} like gbs-anywhere
+        # Unknown grinder requests receive empty JSON like gbs-anywhere.
         if path == "/api/v2" or path.startswith("/api/v2/"):
             _LOGGER.debug("Unknown E64 WS GbS request %s %s", method, path)
         return web.json_response({})

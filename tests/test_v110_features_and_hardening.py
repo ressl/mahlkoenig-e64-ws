@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA
 from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
-from homeassistant.components.repairs import DOMAIN as REPAIRS_DOMAIN
+from homeassistant.components.repairs import DOMAIN as REPAIRS_DOMAIN, repairs_flow_manager
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -183,14 +183,14 @@ async def test_legacy_unpinned_creates_fixable_repair_and_inline_tofu_pins_safel
     # WSS-only entry now ALSO creates grind_event entity (local WSS + SQLite DB emits grind_completed!)
     assert hass.states.get("event.kitchen_e64_ws_grind_event") is not None
 
-    flow_mgr = hass.data[REPAIRS_DOMAIN]["flow_manager"]
+    flow_mgr = repairs_flow_manager(hass)
 
     # 1. Grinder offline on open -> cannot_connect_local
     with patch(
         "custom_components.mahlkoenig_e64_ws.repairs.async_fetch_grinder_certificates",
         new=AsyncMock(side_effect=TimeoutError("offline")),
     ):
-        step1 = await flow_mgr.async_init(DOMAIN, data={"issue_id": issue_id})
+        step1 = await flow_mgr.async_init(DOMAIN, context={"issue_id": issue_id}, data={"issue_id": issue_id})
     assert step1["type"] is FlowResultType.FORM
     assert step1["errors"] == {"base": "cannot_connect_local"}
 
@@ -258,7 +258,7 @@ async def test_legacy_unpinned_creates_fixable_repair_and_inline_tofu_pins_safel
         translation_placeholders={"name": "Orphan"},
         data={"entry_id": "missing"},
     )
-    aborted = await flow_mgr.async_init(DOMAIN, data={"issue_id": orphan_id})
+    aborted = await flow_mgr.async_init(DOMAIN, context={"issue_id": orphan_id}, data={"issue_id": orphan_id})
     assert aborted["type"] is FlowResultType.ABORT
     assert aborted["reason"] == "entry_not_found"
     assert issue_reg.async_get_issue(DOMAIN, orphan_id) is None
@@ -729,6 +729,7 @@ async def test_options_flow_and_entity_writes_share_single_source_of_truth(
             CONF_ENABLE_CLOUD: False,
             CONF_ENABLE_GBS: True,
             CONF_GBS_PORT: 8098,
+            CONF_LOCAL_HOST: "192.0.2.25",
             CONF_MARO_AUTO_SYNC: True,
             CONF_ENABLE_LOCAL_WSS: False,
         },
@@ -803,6 +804,7 @@ async def test_fast_poll_does_not_self_cancel_maro_refresh_and_gbs_snapshot_not_
             CONF_ENABLE_CLOUD: False,
             CONF_ENABLE_GBS: True,
             CONF_GBS_PORT: 8097,
+            CONF_LOCAL_HOST: "192.0.2.25",
             CONF_MARO_AUTO_SYNC: True,
             CONF_ENABLE_LOCAL_WSS: False,
         },
