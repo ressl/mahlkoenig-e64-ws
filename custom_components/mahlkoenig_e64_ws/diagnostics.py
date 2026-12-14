@@ -95,6 +95,7 @@ async def async_get_config_entry_diagnostics(
             "cloud_enabled": coordinator.cloud_enabled if coordinator else False,
             "cloud_connected": data.cloud_connected if data else False,
             "gbs_enabled": coordinator.gbs_enabled if coordinator else False,
+            "gbs_requires_host": coordinator.gbs_requires_host if coordinator else False,
             "gbs_server_running": coordinator.gbs_server.running if coordinator else False,
             "gbs_has_error": bool(coordinator.gbs_server.last_error) if coordinator else False,
             "local_wss_enabled": coordinator.local_wss_enabled if coordinator else False,

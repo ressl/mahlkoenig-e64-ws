@@ -72,6 +72,45 @@ async def test_frontend_registration_waits_for_frontend(hass: HomeAssistant) -> 
         add_url.assert_called_once_with(hass, FRONTEND_CARD_URL)
 
 
+async def test_legacy_and_active_grinders_keep_separate_state(
+    hass: HomeAssistant, hass_ws_client: Any, socket_enabled: None
+) -> None:
+    """Only the unconfigured entry pauses, with no impact on another listener."""
+    base = {CONF_ENABLE_GBS: True, CONF_GBS_PORT: 0, CONF_GBS_BIND_HOST: "127.0.0.1"}
+    old = MockConfigEntry(domain=DOMAIN, title="Old grinder", unique_id="old", data=base)
+    active = MockConfigEntry(
+        domain=DOMAIN, title="Bar grinder", unique_id="bar",
+        data={**base, CONF_LOCAL_HOST: "192.0.2.90"},
+    )
+    for entry in (old, active):
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    for index, entry in enumerate((old, active), 1):
+        await ws.send_json(
+            {"id": index, "type": f"{DOMAIN}/get_overview", "entry_id": entry.entry_id}
+        )
+        overview = (await ws.receive_json())["result"]
+        assert overview["entry_id"] == entry.entry_id
+        assert overview["paths"]["gbs_requires_host"] is (entry is old)
+        assert overview["paths"]["gbs_server_running"] is (entry is active)
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        assert diag["paths"]["gbs_requires_host"] is (entry is old)
+        assert "192.0.2.90" not in json.dumps(diag)
+    assert old.runtime_data.get_maro_sync_status() == "disabled"
+    await hass.services.async_call(
+        DOMAIN, SERVICE_ARM_SHOT, {"entry_id": active.entry_id}, blocking=True
+    )
+    assert old.runtime_data.gbs_machine.phase() == "idle"
+    assert active.runtime_data.gbs_machine.phase() == "running"
+    await hass.config_entries.async_remove(old.entry_id)
+    assert active.runtime_data.gbs_server.running
+    assert hass.services.has_service(DOMAIN, SERVICE_ARM_SHOT)
+    assert await hass.config_entries.async_unload(active.entry_id)
+    assert not hass.services.has_service(DOMAIN, SERVICE_ARM_SHOT)
+
+
 @pytest.mark.asyncio
 async def test_full_three_path_setup_entities_maro_sync_and_services(
     hass: HomeAssistant,
