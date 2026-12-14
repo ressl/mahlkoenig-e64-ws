@@ -675,7 +675,6 @@ class E64WsLocalWssClient:
                 url,
                 ssl=self._ssl_param(),
                 timeout=self._ws_timeout(),
-                heartbeat=15.0,
                 compress=0,
             ) as ws:
                 sent = True
@@ -829,7 +828,6 @@ class E64WsLocalWssClient:
                 url,
                 ssl=self._ssl_param(),
                 timeout=self._ws_timeout(),
-                heartbeat=15.0,
                 compress=0,
             ) as ws:
                 parsed = await self._async_ws_request(ws, command_type, token=token)
@@ -973,12 +971,14 @@ class E64WsLocalWssClient:
         idle_delay = max(1.0, float(idle_interval_s))
         active_delay = max(0.25, min(idle_delay, float(active_interval_s)))
 
+        # Each request already has a deadline and the receive loop answers
+        # grinder pings. Avoid an additional aiohttp timer that can outlive
+        # the socket on a normal closing handshake.
         try:
             async with self._session.ws_connect(
                 url,
                 ssl=self._ssl_param(),
                 timeout=self._ws_timeout(),
-                heartbeat=20.0,
                 compress=0,
             ) as ws:
                 cached_config: dict[str, Any] = {}

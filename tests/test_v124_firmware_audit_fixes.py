@@ -12,7 +12,6 @@ import zipfile
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from aioresponses import aioresponses
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -22,7 +21,6 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mahlkoenig_e64_ws.const import (
     CONF_DEVICE_NAME,
@@ -53,6 +51,7 @@ from custom_components.mahlkoenig_e64_ws.local_wss import (
     parse_version_info_html,
 )
 from custom_components.mahlkoenig_e64_ws.tls import FetchedCertificate, parse_certificate_info
+from tests.ha import MockConfigEntry, mock_http_session, post_sequence
 
 # Exact stock firmware nested-<table> HTML from /app/www/includeVersionInfo.php
 REAL_NESTED_VERSION_HTML = """
@@ -129,32 +128,27 @@ async def test_fix1_upload_splash_screen_handles_stock_trailing_at_char() -> Non
         '    "file": ""\n'
         '}\n@'
     )
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"https://192.168.1.50{LOCAL_LOGIN_PATH}",
             status=200,
             headers={"Authorization": "Bearer tok-splash", "Set-Cookie": "PHPSESSID=sidsplash; Path=/"},
-            payload={"success": True},
+            json={"success": True},
         )
-        mocked.post(
+        post_sequence(
+            mocked,
             f"https://192.168.1.50{LOCAL_UPLOAD_SPLASH_PATH}",
-            status=200,
-            body=ok_body,
+            {"text": ok_body},
+            {"text": err_body},
         )
-        mocked.post(
-            f"https://192.168.1.50{LOCAL_UPLOAD_SPLASH_PATH}",
-            status=200,
-            body=err_body,
-        )
-        async with aiohttp.ClientSession() as session:
-            client = E64WsLocalWssClient(session, "192.168.1.50", "owner-pw")
-            res = await client.async_upload_splash_screen(png_bytes)
-            assert res["upload_done"] is True
-            assert res["error"] is False
-            assert res["message"] == "Upload successful!"
+        client = E64WsLocalWssClient(session, "192.168.1.50", "owner-pw")
+        res = await client.async_upload_splash_screen(png_bytes)
+        assert res["upload_done"] is True
+        assert res["error"] is False
+        assert res["message"] == "Upload successful!"
 
-            with pytest.raises(LocalWssError, match="480x360"):
-                await client.async_upload_splash_screen(png_bytes)
+        with pytest.raises(LocalWssError, match="480x360"):
+            await client.async_upload_splash_screen(png_bytes)
 
 
 def test_fix2_parse_machine_logs_zip_real_desc_order_and_asc_order() -> None:

@@ -17,6 +17,7 @@ from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.setup import async_when_setup
 
 from .const import (
     CONF_CLOUD_PASSWORD,
@@ -138,44 +139,24 @@ def async_check_certificate_repair(hass: HomeAssistant, entry: ConfigEntry) -> N
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up domain-level frontend assets and WebSocket commands."""
     hass.data.setdefault(DOMAIN, {})
-    await _async_register_frontend(hass)
+    async_when_setup(hass, "frontend", _async_register_frontend)
     async_register_websocket_commands(hass)
     return True
 
 
-async def _async_register_frontend(hass: HomeAssistant) -> None:
-    """Serve bundled Lovelace custom cards and auto-register as extra JS resource."""
-    domain_data = hass.data.setdefault(DOMAIN, {})
-    if domain_data.get("frontend_registered"):
-        return
-
+async def _async_register_frontend(hass: HomeAssistant, _component: str) -> None:
+    """Register the cards once the frontend has initialized its URL manager."""
     frontend_dir = Path(__file__).parent / "frontend"
-    if not frontend_dir.exists():
-        return
-
-    if getattr(hass, "http", None) is not None:
-        try:
-            await hass.http.async_register_static_paths(
-                [
-                    StaticPathConfig(
-                        FRONTEND_URL_BASE,
-                        str(frontend_dir),
-                        cache_headers=False,
-                    )
-                ]
-            )
-            add_extra_js_url(hass, FRONTEND_CARD_URL)
-            domain_data["frontend_registered"] = True
-            _LOGGER.debug("Registered Mahlkönig E64 WS Lovelace cards at %s", FRONTEND_CARD_URL)
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Could not register Mahlkönig E64 WS frontend assets: %s", err)
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(FRONTEND_URL_BASE, str(frontend_dir), cache_headers=False)]
+    )
+    add_extra_js_url(hass, FRONTEND_CARD_URL)
+    _LOGGER.debug("Registered Mahlkönig E64 WS Lovelace cards at %s", FRONTEND_CARD_URL)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MahlkoenigE64WsConfigEntry) -> bool:
     """Set up Mahlkönig E64 WS from a config entry."""
     hass.data.setdefault(DOMAIN, {})
-    await _async_register_frontend(hass)
-    async_register_websocket_commands(hass)
 
     sync_api: MahlkoenigSyncApiClient | None = None
     if entry.data.get(CONF_ENABLE_CLOUD):

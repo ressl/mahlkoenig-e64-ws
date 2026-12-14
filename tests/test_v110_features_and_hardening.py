@@ -28,7 +28,6 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.mahlkoenig_e64_ws import async_remove_entry
 from custom_components.mahlkoenig_e64_ws.const import (
@@ -69,6 +68,7 @@ from custom_components.mahlkoenig_e64_ws.tls import (
     parse_certificate_info,
     validate_certificate,
 )
+from tests.ha import MockConfigEntry, async_fire_time_changed
 
 
 def _fetched(pem: str, port: int = 443) -> list[FetchedCertificate]:

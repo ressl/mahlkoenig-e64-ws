@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
+import tomllib
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.const import EVENT_COMPONENT_LOADED
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.loader import async_get_integration
+from homeassistant.setup import ATTR_COMPONENT, async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mahlkoenig_e64_ws.const import (
     CONF_CLOUD_PASSWORD,
@@ -29,6 +34,8 @@ from custom_components.mahlkoenig_e64_ws.const import (
     DOMAIN,
     EVENT_GBS_SHOT_REPORTED,
     EVENT_MARO_NEW_SHOT,
+    FRONTEND_CARD_URL,
+    VERSION,
 )
 from custom_components.mahlkoenig_e64_ws.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -43,11 +50,32 @@ from custom_components.mahlkoenig_e64_ws.services import (
     SERVICE_REPORT_SHOT,
     SERVICE_SET_GBS_MACHINE_STATE,
 )
+from tests.ha import MockConfigEntry
+
+
+async def test_frontend_registration_waits_for_frontend(hass: HomeAssistant) -> None:
+    """Register the bundled cards once, even if the frontend loads later."""
+    await async_get_integration(hass, "frontend")
+    with (
+        patch.object(hass, "http", create=True) as http,
+        patch("custom_components.mahlkoenig_e64_ws.add_extra_js_url") as add_url,
+    ):
+        register = http.async_register_static_paths = AsyncMock()
+        assert await async_setup_component(hass, DOMAIN, {})
+        await hass.async_block_till_done()
+        register.assert_not_awaited()
+        add_url.assert_not_called()
+        for _ in range(2):
+            hass.bus.async_fire(EVENT_COMPONENT_LOADED, {ATTR_COMPONENT: "frontend"})
+            await hass.async_block_till_done()
+        register.assert_awaited_once()
+        add_url.assert_called_once_with(hass, FRONTEND_CARD_URL)
 
 
 @pytest.mark.asyncio
 async def test_full_three_path_setup_entities_maro_sync_and_services(
     hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
     sample_device: dict[str, Any],
     sample_grind_event: dict[str, Any],
     sample_shot_history: list[dict[str, Any]],
@@ -156,6 +184,13 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
+
+        (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        assert device.serial_number == sample_device["serial"]
+        assert device.configuration_url == "https://192.168.1.50"
+        assert device.sw_version == "1.16.24"
+        assert device.hw_version == "ESP V03.02"
+        assert not any("DeviceInfo" in record.message for record in caplog.records)
 
         # Verify unified entities across all 3 paths
         grind_state = hass.states.get("sensor.kitchen_e64_ws_grind_setting")
@@ -339,11 +374,18 @@ async def test_manifest_translations_and_brand_assets_valid(hass: HomeAssistant)
     assert "after_dependencies" in manifest
     assert "dependencies" not in manifest
 
-    # All translation entity keys aligned across strings, en, de
+    # Check all steps, errors, entities and repairs including template parameters.
+    def translation_keys(data: Any) -> Any:
+        if isinstance(data, dict):
+            return {key: translation_keys(value) for key, value in data.items()}
+        return sorted(re.findall(r"\{\w+\}", data))
+
     assert strings == en
-    assert set(de["entity"].keys()) == set(en["entity"].keys())
-    for platform, items in en["entity"].items():
-        assert set(de["entity"][platform].keys()) == set(items.keys())
+    assert translation_keys(en) == translation_keys(de)
+    project_text = await hass.async_add_executor_job((base.parents[1] / "pyproject.toml").read_text)
+    assert tomllib.loads(project_text)["project"]["version"] == manifest["version"] == VERSION
+    assert f'const VERSION = "{VERSION}"' in js
+    assert FRONTEND_CARD_URL.endswith(f"?v={VERSION}")
 
     # Brand PNGs exist for HACS brands check
     for png in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):

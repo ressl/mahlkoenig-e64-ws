@@ -5,7 +5,6 @@ from __future__ import annotations
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from aioresponses import aioresponses
 import pytest
 
 from custom_components.mahlkoenig_e64_ws.const import LOCAL_LOGIN_PATH
@@ -15,6 +14,7 @@ from custom_components.mahlkoenig_e64_ws.local_wss import (
     redact_secret,
     sanitize_local_host,
 )
+from tests.ha import mock_http_session, post_sequence
 
 
 def test_sanitize_local_host() -> None:
@@ -40,25 +40,20 @@ def test_redact_secret_strips_tokens() -> None:
 @pytest.mark.asyncio
 async def test_local_wss_login_success_and_auth_error() -> None:
     """Verify official Owner login extracts Bearer token and rejects bad credentials."""
-    with aioresponses() as mocked:
-        mocked.post(
+    async with mock_http_session() as (mocked, session):
+        post_sequence(
+            mocked,
             f"https://192.168.1.50{LOCAL_LOGIN_PATH}",
-            status=200,
-            headers={"Authorization": "Bearer owner-jwt-xyz"},
+            {"headers": {"Authorization": "Bearer owner-jwt-xyz"}},
+            {"status": 400, "text": "Wrong password!"},
         )
-        mocked.post(
-            f"https://192.168.1.50{LOCAL_LOGIN_PATH}",
-            status=400,
-            body="Wrong password!",
-        )
-        async with aiohttp.ClientSession() as session:
-            client = E64WsLocalWssClient(session, "192.168.1.50", "correct-pass")
-            token = await client.async_login()
-            assert token == "owner-jwt-xyz"
+        client = E64WsLocalWssClient(session, "192.168.1.50", "correct-pass")
+        token = await client.async_login()
+        assert token == "owner-jwt-xyz"
 
-            bad_client = E64WsLocalWssClient(session, "192.168.1.50", "wrong-pass")
-            with pytest.raises(LocalWssAuthError):
-                await bad_client.async_login()
+        bad_client = E64WsLocalWssClient(session, "192.168.1.50", "wrong-pass")
+        with pytest.raises(LocalWssAuthError):
+            await bad_client.async_login()
 
 
 @pytest.mark.asyncio

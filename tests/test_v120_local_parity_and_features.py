@@ -15,7 +15,6 @@ import zipfile
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from aioresponses import aioresponses
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -28,7 +27,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mahlkoenig_e64_ws.analytics import (
     extract_cloud_error_summary,
@@ -81,6 +79,7 @@ from custom_components.mahlkoenig_e64_ws.services import (
     SERVICE_SET_GBS_MACHINE_STATE,
     SERVICE_UPLOAD_SPLASH_SCREEN,
 )
+from tests.ha import MockConfigEntry, mock_http_session
 
 SAMPLE_VERSION_HTML = """
 <table>
@@ -390,7 +389,7 @@ async def test_local_rest_endpoints_cookie_handling_and_dev_safety_guards() -> N
     logs_zip = _build_sample_logs_zip()
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"https://192.168.1.50{LOCAL_LOGIN_PATH}",
             status=200,
@@ -398,27 +397,27 @@ async def test_local_rest_endpoints_cookie_handling_and_dev_safety_guards() -> N
                 "Authorization": "Bearer jwt-tok-1",
                 "Set-Cookie": "PHPSESSID=php-sid-999; path=/; HttpOnly",
             },
-            payload={"success": True, "errorCode": 0},
+            json={"success": True, "errorCode": 0},
         )
         mocked.get(
             f"https://192.168.1.50{LOCAL_VERSION_INFO_PATH}",
             status=200,
-            body=SAMPLE_VERSION_HTML,
+            text=SAMPLE_VERSION_HTML,
         )
         mocked.post(
             f"https://192.168.1.50{LOCAL_DOWNLOAD_DATABASE_PATH}",
             status=200,
-            body=db_bytes,
+            content=db_bytes,
         )
         mocked.post(
             f"https://192.168.1.50{LOCAL_DOWNLOAD_LOGS_PATH}",
             status=200,
-            body=logs_zip,
+            content=logs_zip,
         )
         mocked.post(
             f"https://192.168.1.50{LOCAL_WIFI_INFO_PATH}",
             status=200,
-            payload={
+            json={
                 "success": True,
                 "data": {
                     "hostname": "hemro_hsg_3BFC59",
@@ -431,7 +430,7 @@ async def test_local_rest_endpoints_cookie_handling_and_dev_safety_guards() -> N
         mocked.post(
             f"https://192.168.1.50{LOCAL_SCAN_WIFI_PATH}",
             status=200,
-            payload={
+            json={
                 "success": True,
                 "data": [{"ssid": "SecretCoffeeLan", "channel": 6, "rssi": -54}],
             },
@@ -439,56 +438,55 @@ async def test_local_rest_endpoints_cookie_handling_and_dev_safety_guards() -> N
         mocked.post(
             f"https://192.168.1.50{LOCAL_REBOOT_PATH}",
             status=200,
-            payload={"success": True, "errorCode": 0},
+            json={"success": True, "errorCode": 0},
         )
         mocked.post(
             f"https://192.168.1.50{LOCAL_UPLOAD_SPLASH_PATH}",
             status=200,
-            payload={"error": False, "upload_done": True},
+            json={"error": False, "upload_done": True},
         )
 
-        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
-            client = E64WsLocalWssClient(
-                session, "192.168.1.50", "OwnerPass1", verify_ssl=True, dev_control_enabled=False
+        client = E64WsLocalWssClient(
+            session, "192.168.1.50", "OwnerPass1", verify_ssl=True, dev_control_enabled=False
+        )
+        vinfo = await client.async_get_version_info()
+        assert vinfo["board_serial"] == "3BFC59"
+
+        got_db = await client.async_download_database()
+        assert got_db == db_bytes
+        assert client._session_cookie == "php-sid-999"
+
+        got_logs = await client.async_download_machine_logs()
+        assert got_logs == logs_zip
+
+        wifi = await client.async_get_wifi_info()
+        assert wifi["staMacAddress"] == "04:b2:47:8a:70:9c"
+
+        nets = await client.async_scan_wifi()
+        assert nets[0]["rssi"] == -54
+
+        reb = await client.async_reboot()
+        assert reb["success"] is True
+
+        up = await client.async_upload_splash_screen(png_bytes)
+        assert up["upload_done"] is True
+
+        # Reject invalid splash image magic
+        with pytest.raises(ValueError):
+            await client.async_upload_splash_screen(b"NOT_AN_IMAGE")
+
+        # Developer actions strictly refused when dev_control_enabled=False
+        with pytest.raises(LocalWssError):
+            await client.async_send_dev_grinder_action("StopAgsa")
+
+        # Even when dev_control_enabled=True, unsafe burr target (<50 µm) is hard-blocked!
+        client.dev_control_enabled = True
+        with pytest.raises(ValueError):
+            await client.async_set_target_burr_um(25.0)
+        with pytest.raises(ValueError):
+            await client.async_send_dev_grinder_action(
+                "SetAgsaTargetDdValue", {"targetDdValue": 100}
             )
-            vinfo = await client.async_get_version_info()
-            assert vinfo["board_serial"] == "3BFC59"
-
-            got_db = await client.async_download_database()
-            assert got_db == db_bytes
-            assert client._session_cookie == "php-sid-999"
-
-            got_logs = await client.async_download_machine_logs()
-            assert got_logs == logs_zip
-
-            wifi = await client.async_get_wifi_info()
-            assert wifi["staMacAddress"] == "04:b2:47:8a:70:9c"
-
-            nets = await client.async_scan_wifi()
-            assert nets[0]["rssi"] == -54
-
-            reb = await client.async_reboot()
-            assert reb["success"] is True
-
-            up = await client.async_upload_splash_screen(png_bytes)
-            assert up["upload_done"] is True
-
-            # Reject invalid splash image magic
-            with pytest.raises(ValueError):
-                await client.async_upload_splash_screen(b"NOT_AN_IMAGE")
-
-            # Developer actions strictly refused when dev_control_enabled=False
-            with pytest.raises(LocalWssError):
-                await client.async_send_dev_grinder_action("StopAgsa")
-
-            # Even when dev_control_enabled=True, unsafe burr target (<50 µm) is hard-blocked!
-            client.dev_control_enabled = True
-            with pytest.raises(ValueError):
-                await client.async_set_target_burr_um(25.0)
-            with pytest.raises(ValueError):
-                await client.async_send_dev_grinder_action(
-                    "SetAgsaTargetDdValue", {"targetDdValue": 100}
-                )
 
 
 @pytest.mark.asyncio
@@ -724,8 +722,8 @@ async def test_local_only_full_parity_entities_services_ws_and_privacy(
 
         # Device Registry enriched locally from /includeVersionInfo.php, RequestDriverConfig & Wi-Fi MAC
         dev_reg = dr.async_get(hass)
-        dev = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
-        assert dev is not None
+        (dev,) = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+        assert (DOMAIN, entry.entry_id) in dev.identifiers
         assert dev.serial_number == "28L0011143"
         assert dev.hw_version == "HEM-HSG-HMI-P01.300"
         assert dev.sw_version == "1.16.24"

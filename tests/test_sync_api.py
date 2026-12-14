@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import aiohttp
-from aioresponses import aioresponses
 import pytest
 
 from custom_components.mahlkoenig_e64_ws.analytics import (
@@ -31,23 +29,24 @@ from custom_components.mahlkoenig_e64_ws.sync_api import (
     MahlkoenigForbiddenError,
     MahlkoenigSyncApiClient,
 )
+from tests.ha import mock_http_session, post_sequence
 
 
 @pytest.mark.asyncio
 async def test_sync_login_and_auto_discovery(sample_device: dict[str, Any]) -> None:
     """Verify automatic companyId, store, and device discovery without manual Store ID."""
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
-            payload={"access_token": "jwt-token-1"},
+            json={"access_token": "jwt-token-1"},
         )
         mocked.get(
             f"{CLOUD_BASE_URL}{CLOUD_AUTH_ACCOUNT_PATH}",
-            payload={"account": {"details": {"comp": 1001}}},
+            json={"account": {"details": {"comp": 1001}}},
         )
         mocked.get(
             f"{CLOUD_BASE_URL}{CLOUD_ADMIN_MY_PROFILE_PATH}",
-            payload={
+            json={
                 "company": {"companyId": 1001},
                 "managedStores": [
                     {"store": {"storeId": 3868, "companyId": 1001, "info": {"name": "Home Bar"}}}
@@ -56,12 +55,11 @@ async def test_sync_login_and_auto_discovery(sample_device: dict[str, Any]) -> N
         )
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_ADMIN_DEVICES_PATH}",
-            payload={"items": [sample_device]},
+            json={"items": [sample_device]},
         )
 
-        async with aiohttp.ClientSession() as session:
-            api = MahlkoenigSyncApiClient(session, "user@example.com", "secret")
-            res = await api.async_discover_account()
+        api = MahlkoenigSyncApiClient(session, "user@example.com", "secret")
+        res = await api.async_discover_account()
 
     assert res.company_id == 1001
     assert len(res.stores) == 1
@@ -73,37 +71,36 @@ async def test_sync_login_and_auto_discovery(sample_device: dict[str, Any]) -> N
 @pytest.mark.asyncio
 async def test_sync_auth_error_on_401() -> None:
     """Verify HTTP 401 on login raises MahlkoenigAuthError."""
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}", status=401)
-        async with aiohttp.ClientSession() as session:
-            api = MahlkoenigSyncApiClient(session, "bad@example.com", "wrong")
-            with pytest.raises(MahlkoenigAuthError):
-                await api.async_login()
+        api = MahlkoenigSyncApiClient(session, "bad@example.com", "wrong")
+        with pytest.raises(MahlkoenigAuthError):
+            await api.async_login()
 
 
 @pytest.mark.asyncio
 async def test_sync_retry_on_expired_token(sample_grind_event: dict[str, Any]) -> None:
     """Verify a 401 mid-flight triggers a clean re-login and succeeds on retry."""
-    with aioresponses() as mocked:
-        mocked.post(
+    async with mock_http_session() as (mocked, session):
+        post_sequence(
+            mocked,
             f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
-            payload={"access_token": "old-token"},
+            {"json": {"access_token": "old-token"}},
+            {"json": {"access_token": "fresh-token"}},
         )
-        mocked.post(f"{CLOUD_BASE_URL}{CLOUD_ADMIN_GRIND_EVENTS_PATH}", status=401)
-        mocked.post(
-            f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
-            payload={"access_token": "fresh-token"},
-        )
-        mocked.post(
+        post_sequence(
+            mocked,
             f"{CLOUD_BASE_URL}{CLOUD_ADMIN_GRIND_EVENTS_PATH}",
-            payload={"items": [sample_grind_event]},
+            {"status": 401},
+            {"json": {"items": [sample_grind_event]}},
         )
 
-        async with aiohttp.ClientSession() as session:
-            api = MahlkoenigSyncApiClient(
-                session, "user@example.com", "secret", store_id=3868, company_id=1001
-            )
-            items = await api.async_get_grind_events()
+        api = MahlkoenigSyncApiClient(
+            session, "user@example.com", "secret", store_id=3868, company_id=1001
+        )
+        items = await api.async_get_grind_events()
+        assert mocked.call_count == 4
+        assert mocked.mock_calls[-1][3]["Authorization"] == "Bearer fresh-token"
 
     assert len(items) == 1
     assert items[0]["eventUuid"] == "grind-uuid-1"
@@ -112,32 +109,31 @@ async def test_sync_retry_on_expired_token(sample_grind_event: dict[str, Any]) -
 @pytest.mark.asyncio
 async def test_sync_write_recipe_and_slots() -> None:
     """Verify Cloud Recipe creation and slot assignment requests."""
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
-            payload={"access_token": "jwt-1"},
+            json={"access_token": "jwt-1"},
         )
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_ADMIN_RECIPES_CREATE_PATH}",
-            payload={"cloudRecipeId": 777, "name": "Test Shot"},
+            json={"cloudRecipeId": 777, "name": "Test Shot"},
         )
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_ADMIN_RECIPE_SLOTS_PUT_PATH}",
-            payload=[{"slot": 1, "deviceId": "dev-e64-001"}],
+            json=[{"slot": 1, "deviceId": "dev-e64-001"}],
         )
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_DASHBOARD_STORES_MANAGED_PATH}",
-            payload={"items": []},
+            json={"items": []},
         )
 
-        async with aiohttp.ClientSession() as session:
-            api = MahlkoenigSyncApiClient(
-                session, "user@example.com", "secret", store_id=3868, company_id=1001
-            )
-            created = await api.async_create_cloud_recipe({"name": "Test Shot"})
-            slots = await api.async_assign_recipe_slots(
-                [{"deviceId": "dev-e64-001", "slot": 1, "recipe": {"cloudRecipeId": 777}}]
-            )
+        api = MahlkoenigSyncApiClient(
+            session, "user@example.com", "secret", store_id=3868, company_id=1001
+        )
+        created = await api.async_create_cloud_recipe({"name": "Test Shot"})
+        slots = await api.async_assign_recipe_slots(
+            [{"deviceId": "dev-e64-001", "slot": 1, "recipe": {"cloudRecipeId": 777}}]
+        )
 
     assert created["cloudRecipeId"] == 777
     assert slots[0]["slot"] == 1
@@ -148,28 +144,28 @@ async def test_sync_403_raises_forbidden_not_auth_and_device_service_latest_work
     sample_grind_event: dict[str, Any],
 ) -> None:
     """Verify HTTP 403 caches forbidden path (no false reauth) and device-service latest works."""
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"{CLOUD_BASE_URL}{CLOUD_AUTH_TOKEN_PATH}",
-            payload={"access_token": "consumer-jwt"},
+            json={"access_token": "consumer-jwt"},
         )
         mocked.post(f"{CLOUD_BASE_URL}{CLOUD_ADMIN_GRIND_EVENTS_PATH}", status=403)
         mocked.get(
             f"{CLOUD_BASE_URL}{CLOUD_DEVICE_LATEST_GRIND_PATH}?deviceId=dev-e64-001",
-            payload=sample_grind_event,
+            json=sample_grind_event,
         )
 
-        async with aiohttp.ClientSession() as session:
-            api = MahlkoenigSyncApiClient(
-                session, "home@example.com", "secret", device_id="dev-e64-001"
-            )
-            with pytest.raises(MahlkoenigForbiddenError):
-                await api.async_get_grind_events()
-            # Second call is short-circuited without hitting HTTP again
-            with pytest.raises(MahlkoenigForbiddenError):
-                await api.async_get_grind_events()
+        api = MahlkoenigSyncApiClient(
+            session, "home@example.com", "secret", device_id="dev-e64-001"
+        )
+        with pytest.raises(MahlkoenigForbiddenError):
+            await api.async_get_grind_events()
+        # Second call is short-circuited without hitting HTTP again
+        with pytest.raises(MahlkoenigForbiddenError):
+            await api.async_get_grind_events()
 
-            latest = await api.async_get_latest_grind_event("dev-e64-001")
+        latest = await api.async_get_latest_grind_event("dev-e64-001")
+        assert mocked.call_count == 3
 
     assert latest is not None
     assert latest["eventUuid"] == "grind-uuid-1"

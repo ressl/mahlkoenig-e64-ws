@@ -145,8 +145,11 @@ works with stock firmware. You can combine three connection paths.
 
 ## Development & Testing
 
+CI runs the locked test suite with Python 3.13 and 3.14. All three connection
+paths use fixtures, so the tests require no grinder or Sync Cloud account.
+
 ```bash
-uv sync --dev
+uv sync --dev --locked
 uv run ruff check custom_components tests
 uv run pytest tests/ -v --cov=custom_components/mahlkoenig_e64_ws
 node --check custom_components/mahlkoenig_e64_ws/frontend/mahlkoenig-e64-ws-cards.js

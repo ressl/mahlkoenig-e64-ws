@@ -20,7 +20,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mahlkoenig_e64_ws.const import (
     CONF_CLOUD_PASSWORD,
@@ -56,6 +55,7 @@ from custom_components.mahlkoenig_e64_ws.tls import (
     FetchedCertificate,
     parse_certificate_info,
 )
+from tests.ha import MockConfigEntry
 
 
 def _gen_test_cert(cn: str = "e64ws-local") -> str:

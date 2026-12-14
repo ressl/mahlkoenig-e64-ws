@@ -5,7 +5,7 @@ description = "Home Assistant custom integration & Lovelace dashboard for MahlkÃ
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Robert Ressl" }]
-requires-python = ">=3.13.2,<3.14"
+requires-python = ">=3.13.2,<3.15"
 
 [project.urls]
 Homepage = "https://ressl.ch"
@@ -14,17 +14,20 @@ Issues = "https://github.com/ressl/mahlkoenig-e64-ws/issues"
 
 [dependency-groups]
 dev = [
-  "aioresponses>=0.7.8",
   "homeassistant>=2025.8.0",
   "pytest>=8.3.0",
   "pytest-asyncio>=0.24.0",
   "pytest-cov>=6.0.0",
-  "pytest-homeassistant-custom-component>=0.13.200",
+  "pytest-homeassistant-custom-component>=0.13.200; python_full_version < '3.14.2'",
+  "pytest-homeassistant>=2026.12.2; python_full_version >= '3.14.2'",
   "ruff>=0.8.0",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant register its HTTP client before respx imports it.
+addopts = "-p no:respx"
 pythonpath = ["."]
 testpaths = ["tests"]
 filterwarnings = [
@@ -32,7 +35,7 @@ filterwarnings = [
 ]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py313"
 line-length = 100
 
 [tool.ruff.lint]

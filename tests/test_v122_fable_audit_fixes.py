@@ -15,7 +15,6 @@ import zipfile
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from aioresponses import aioresponses
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -25,7 +24,6 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
 from custom_components.mahlkoenig_e64_ws.const import (
     CONF_DEVICE_NAME,
@@ -71,6 +69,7 @@ from custom_components.mahlkoenig_e64_ws.tls import (
     format_certificate_list,
     parse_certificate_info,
 )
+from tests.ha import MockConfigEntry, MockUser, mock_http_session, post_sequence
 
 
 def _gen_cert(*, cn: str = "e64ws-local", ou: str | None = None) -> str:
@@ -357,42 +356,37 @@ def test_m9_and_host_sanitization() -> None:
 @pytest.mark.asyncio
 async def test_m7_login_lock_redirects_and_non_auth_400() -> None:
     """M7: Concurrent token ensures do 1 login; redirects & non-auth 400 do not retry upload."""
-    with aioresponses() as mocked:
+    async with mock_http_session() as (mocked, session):
         mocked.post(
             f"https://192.168.1.50{LOCAL_LOGIN_PATH}",
             status=200,
             headers={"Authorization": "Bearer tok-lock", "Set-Cookie": "PHPSESSID=sidlock; Path=/"},
-            payload={"success": True},
+            json={"success": True},
         )
-        # Non-auth 400 on splash upload (e.g. bad dimensions) must NOT trigger re-login
-        mocked.post(
+        post_sequence(
+            mocked,
             f"https://192.168.1.50{LOCAL_UPLOAD_SPLASH_PATH}",
-            status=400,
-            body='{"error": true, "message": "Image exceeds 480x360"}',
+            {"status": 400, "json": {"error": True, "message": "Image exceeds 480x360"}},
+            {"status": 302, "headers": {"Location": "https://example.invalid/redirect"}},
         )
-        # Redirect (302) must fail immediately rather than forwarding Cookie
-        mocked.post(
-            f"https://192.168.1.50{LOCAL_UPLOAD_SPLASH_PATH}",
-            status=302,
-            headers={"Location": "https://evil.invalid/steal"},
+        client = E64WsLocalWssClient(session, "192.168.1.50", "owner-pw")
+        tokens = await asyncio.gather(
+            client._async_ensure_token(),
+            client._async_ensure_token(),
+            client._async_ensure_token(),
         )
-        async with aiohttp.ClientSession() as session:
-            client = E64WsLocalWssClient(session, "192.168.1.50", "owner-pw")
-            tokens = await asyncio.gather(
-                client._async_ensure_token(),
-                client._async_ensure_token(),
-                client._async_ensure_token(),
-            )
-            assert tokens == ["tok-lock", "tok-lock", "tok-lock"]
+        assert tokens == ["tok-lock", "tok-lock", "tok-lock"]
+        assert mocked.call_count == 1
 
-            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
-            with pytest.raises(LocalWssError, match="HTTP 400"):
-                await client.async_upload_splash_screen(png_bytes, filename="../evil.png")
-            # Session cookie must NOT have been wiped by non-auth 400
-            assert client._session_cookie == "sidlock"
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        with pytest.raises(LocalWssError, match="HTTP 400"):
+            await client.async_upload_splash_screen(png_bytes, filename="../evil.png")
+        # Session cookie must NOT have been wiped by non-auth 400
+        assert client._session_cookie == "sidlock"
 
-            with pytest.raises(LocalWssError, match="HTTP 302"):
-                await client.async_upload_splash_screen(png_bytes)
+        with pytest.raises(LocalWssError, match="HTTP 302"):
+            await client.async_upload_splash_screen(png_bytes)
+        assert mocked.call_count == 3
 
 
 @pytest.mark.asyncio
