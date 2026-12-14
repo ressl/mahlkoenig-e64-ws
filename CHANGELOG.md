@@ -8,7 +8,7 @@
 - Distinguish paused, unavailable and local-only MARO entries. Skip shot checks on unavailable accounts and resume when a source is ready.
 - Show Auto-Sync readiness alongside the grind prediction and keep manual input usable during a connection change.
 - Explain when to use a local scale and how cloud recipe slots relate to the active grinder recipe.
-- Update the pinned Node setup action and Ruff development dependency.
+- Update the pinned Node setup action and Ruff. Use pytest-cov 7.1.0 on Python 3.14.2 and later.
 - Add a walkthrough, documentation checks and an automatically refreshed index for agents.
 - Mask local network addresses in the dashboard preview.
 - Prepare signed checksums and a software inventory for future releases.
