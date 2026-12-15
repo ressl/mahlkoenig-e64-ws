@@ -33,6 +33,7 @@ from custom_components.mahlkoenig_e64_ws.const import (
     CONF_MARO_AUTO_SYNC,
     CONF_STORE_ID,
     DOMAIN,
+    EVENT_GBS_BREW_START,
     EVENT_GBS_SHOT_REPORTED,
     EVENT_MARO_NEW_SHOT,
     FRONTEND_CARD_URL,
@@ -201,7 +202,7 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         ),
         patch(
             "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_device_recipe_slots",
-            new=AsyncMock(return_value=[{"slot": 1, "recipe": sample_cloud_recipes[0]}]),
+            new=AsyncMock(return_value=[{"slot": 0, "recipe": sample_cloud_recipes[0]}]),
         ),
         patch(
             "custom_components.mahlkoenig_e64_ws.sync_api.MahlkoenigSyncApiClient.async_get_recipe_threshold",
@@ -281,9 +282,15 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
             EVENT_GBS_SHOT_REPORTED, lambda ev: reported_events.append(dict(ev.data))
         )
 
-        # Simulate grinder rotary knob press via arm_shot service
+        # Local arming starts the HA timer without a grinder start request.
+        brew_starts: list[dict[str, Any]] = []
+        hass.bus.async_listen(EVENT_GBS_BREW_START, lambda ev: brew_starts.append(dict(ev.data)))
         await hass.services.async_call(DOMAIN, SERVICE_ARM_SHOT, {}, blocking=True)
+        await hass.async_block_till_done()
+        assert not brew_starts
         assert hass.states.get("binary_sensor.kitchen_e64_ws_gbs_shot_running").state == "on"
+        phase = hass.states.get("sensor.kitchen_e64_ws_grind_by_sync_phase")
+        assert phase.attributes["start_source"] == "home_assistant"
 
         # Fire maro_model_1_new_shot from MARO Model 1 integration
         hass.bus.async_fire(
@@ -302,6 +309,7 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         assert reported_events[0]["duration_s"] == 29.2
         assert reported_events[0]["weight_g"] == 37.8
         assert reported_events[0]["in_grinder_range"] is True
+        assert hass.states.get(phase.entity_id).attributes["start_source"] is None
         assert hass.states.get("sensor.kitchen_e64_ws_gbs_last_shot_time").state == "29.2"
 
         # Test manual report_shot, set_gbs_machine_state, abort_shot, Cloud Recipe & Local WSS services
@@ -369,6 +377,9 @@ async def test_full_three_path_setup_entities_maro_sync_and_services(
         rec_msg = await ws_client.receive_json()
         assert rec_msg["success"] is True
         assert len(rec_msg["result"]["recipes"]) == 2
+        # Only the card translates Sync indices into display positions.
+        assert rec_msg["result"]["slots"][0]["slot"] == 0
+        assert rec_msg["result"]["slots"][0]["cloud_recipe_id"] == 501
 
         await ws_client.send_json(
             {"id": 4, "type": f"{DOMAIN}/gbs_report_shot", "duration_s": 27.0, "weight_g": 38.0}

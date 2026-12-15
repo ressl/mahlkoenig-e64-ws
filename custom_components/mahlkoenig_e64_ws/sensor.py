@@ -202,6 +202,7 @@ def _gbs_phase_attributes(data: E64WsCoordinatorData) -> dict[str, Any] | None:
         "grinder_ip": data.gbs.get("grinder_ip"),
         "poll_count": data.gbs.get("poll_count", 0),
         "elapsed_s": data.gbs.get("elapsed_s", 0.0),
+        "start_source": data.gbs.get("start_source"),
         "target_weight_g": data.gbs.get("target_weight_g"),
         "filter_id": data.gbs.get("filter_id"),
         "last_reported_source": data.gbs.get("last_reported_source"),

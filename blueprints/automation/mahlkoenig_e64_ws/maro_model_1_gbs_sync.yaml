@@ -12,10 +12,10 @@ blueprint:
   source_url: https://github.com/ressl/mahlkoenig-e64-ws/blob/main/blueprints/automation/mahlkoenig_e64_ws/maro_model_1_gbs_sync.yaml
   input:
     only_when_gbs_running:
-      name: Only send when E64 WS rotary knob was pressed
+      name: Only send while the GbS timer is running
       description: >
-        Recommended ON: matches native E64 WS behaviour where a shot only counts
-        after pressing the grinder's rotary knob. Turn OFF to always send MARO shots.
+        The timer can also be armed in Home Assistant. Use the E64 WS dial for a synced shot.
+        Turn this option off to forward all MARO shots.
       default: true
       selector:
         boolean: {}
@@ -79,4 +79,5 @@ actions:
               title: "Mahlkönig E64 WS · Grind-by-Sync"
               message: >
                 MARO Model 1 Shot ({{ trigger.event.data.duration_s }} s / {{ trigger.event.data.yield_g }} g)
-                an E64 WS gesendet{% if gbs_result.in_grinder_range %}: Mahlscheiben werden nachgeregelt!{% else %} (außerhalb 10–80 s GbS-Fenster).{% endif %}
+                an den lokalen GbS-Server gemeldet.
+                {% if not gbs_result.in_grinder_range %}Die Bezugszeit liegt außerhalb des GbS-Zeitfensters.{% endif %}

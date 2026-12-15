@@ -43,7 +43,7 @@ Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow on
 | **Automatic Motorized Burr Adjustment (Closed-Loop MARO / Generic Scale GbS)** | — | ✅ | GbS Prediction (µm) |
 | **Dose, Deviation, Grind Time, Today & Lifetime Counters (`total_grinds`, kg)** | ✅ | — | ✅ (Local SQLite `HsgSqlite.db`) |
 | **Burr Health (%), Motor Temp, Active Alerts, Hardware Faults & Wi-Fi RSSI** | ✅ | — | ✅ (250 h wear est., exact alerts, NTC1, RSSI) |
-| **Recipes & Portafilters** | Cloud Recipes (Slots 1–12) | — | Local Slots 1–6 + Taught-In Portafilters |
+| **Recipes & Portafilters** | Cloud recipes and Sync slot indices | — | Local Slots 1–6 + Taught-In Portafilters |
 | **Reboot, ESP Reset & Custom Splash Screen Upload** | — | — | ✅ |
 | **Native `event.<device>_grind_event` Automation Entity** | ✅ | ✅ | ✅ (Instant local `grind_completed`) |
 
@@ -61,7 +61,7 @@ Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow on
 
 ### 2. Local Grind-by-Sync („Xenia“ M2M Server) + MARO Model 1 & Generic Scale Auto-Sync
 - Implements the complete local Xenia HTTP protocol polled by the E64 WS every 2 s (`/api/v2/machine`, `/api/v2/mako` incl. `PU_SENS_FLOW_METER_FLOWRATE`, `/api/v2/brewratio`, `/api/v2/scripts/execute`).
-- Feeds measured extraction time & cup yield directly back to the E64 WS so **the grinder automatically motor-adjusts its burrs** for the next shot.
+- Makes measured extraction time and cup weight available to the E64 WS. The grinder decides whether to adjust the grind setting.
 - [MARO Model 1 Auto-Sync](#maro-model-1-auto-sync) uses the shot duration and cup weight from MARO Home. The grinder can stay entirely local.
 - For a fully local setup, pair a scale with the [generic scale blueprint](blueprints/automation/mahlkoenig_e64_ws/generic_scale_or_machine_gbs_sync.yaml) or enter the measured time and weight on the Grind-by-Sync card.
 - Dedicated HA entities for emulated machine status (`select.gbs_machine_status`), separate sensor & target brew-group temperatures (`number.gbs_machine_temp` / `number.gbs_machine_target_temp`), water tank, and Repair warning if the GbS port cannot be bound.
@@ -93,6 +93,9 @@ Open the [dashboard preview](docs/images/grinder-cockpit-and-gbs.png). Follow on
 2. Leave the listening address at `0.0.0.0` for all IPv4 interfaces or select a local Home Assistant interface. The grinder contacts port 80 by default.
 3. On the E64 WS, open **Connectivity → Machine To Machine → Enable Xenia → Configuration → Edit Host** and enter **Home Assistant's** LAN IP address.
 4. Check that **GbS grinder connected** turns on. The listener checks the source IP of each connection. Port forwarding must preserve that address. Forwarded HTTP headers are ignored. Keep the listener on your local network.
+5. Grind with a GbS recipe, then **press the rotary dial on the E64 WS** to start the synced shot. See the [Xenia manual, p. 17](https://downloads.mahlkoenig.de/Service/Mahlkoenig_Xenia_Brew_by_Sync_Instruction_Manual_EN.pdf#page=9). With an independent espresso machine, start extraction on that machine too.
+
+**Arm locally** starts the timer in Home Assistant. On [stock firmware V01.16](https://github.com/ressl/mahlkoenig-e64-ws/issues/2#issuecomment-7748823102), the grinder still expects its own dial press. Both starts turn on **GbS shot running**. While the timer runs, the **Grind-by-Sync phase** sensor exposes `start_source` as `grinder` for a request from the E64 WS or `home_assistant` for local arming. A reported result confirms that Home Assistant has the measurement. Check the grinder to see whether it applied an adjustment.
 
 **Upgrading from v1.2.5 or earlier** — If no grinder address is saved, Grind-by-Sync pauses until you enter it under **Settings → System → Repairs** or **Reconfigure → Local Grind-by-Sync**. Other configured connections keep working.
 
@@ -150,9 +153,9 @@ on the card. They stay disabled while its listener is unavailable.
 ### Services
 | Service | Purpose |
 | :--- | :--- |
-| `mahlkoenig_e64_ws.report_shot` | Send measured duration (s) & yield weight (g) to the local GbS server (triggers burr adjustment) |
+| `mahlkoenig_e64_ws.report_shot` | Publish measured duration (s) and yield (g) for the grinder to read |
 | `mahlkoenig_e64_ws.abort_shot` | Abort active GbS shot (`MA_EXTRACTION_STATUS=2`, skips burr adjustment) |
-| `mahlkoenig_e64_ws.arm_shot` | Manually arm GbS into `ACTIVE SERVING` |
+| `mahlkoenig_e64_ws.arm_shot` | Start the local GbS timer in Home Assistant. Use the E64 WS dial for a synced shot. |
 | `mahlkoenig_e64_ws.set_gbs_machine_state` | Mirror espresso machine status (`on`/`off`/`eco`/`testing`/`fault`), temps, tank level & flowrate |
 | `mahlkoenig_e64_ws.query_local_wss` | Run a read-only local WSS query (`RequestDriverState`, `RequestDriverConfig`, `RequestNachineInfo`) |
 | `mahlkoenig_e64_ws.get_local_database_summary` | Download & parse local `HsgSqlite.db` over LAN (totals, recipes, portafilters, alerts, service events) |
@@ -163,12 +166,14 @@ on the card. They stay disabled while its listener is unavailable.
 | `mahlkoenig_e64_ws.send_dev_wss_action` | Opt-in developer-RootFS WSS `GrinderAction` (with 50–1200 µm hard safety limits) |
 | `mahlkoenig_e64_ws.create_cloud_recipe` | Create a new Cloud Recipe in Mahlkönig Sync |
 | `mahlkoenig_e64_ws.update_cloud_recipe` | Update an existing Cloud Recipe |
-| `mahlkoenig_e64_ws.assign_recipe_slot` | Request a slot assignment (1–12) in Mahlkönig Sync Cloud |
+| `mahlkoenig_e64_ws.assign_recipe_slot` | Request a cloud assignment. The service passes the supplied value (1–12) through unchanged. |
 | `mahlkoenig_e64_ws.update_recipe_thresholds` | Update shot-quality tolerance thresholds |
 | `mahlkoenig_e64_ws.mark_notifications_read` | Mark unread Sync Cloud notifications as read |
 | `mahlkoenig_e64_ws.force_refresh` | Trigger an immediate refresh across all enabled paths |
 
-Cloud slot assignments and the selected local recipe are separate. The integration sends the configured grinder's device ID, slot number and recipe, adding the store ID when known. A cloud response does not confirm a change on the grinder. Check the grinder display or look for **Selected** on the local recipes card.
+**Reading slots.** The recipes card shows both numbers. For example, **Slot 1 (Sync 0)** means display position 1 and raw Sync index 0, as [observed on an E64 WS](https://github.com/ressl/mahlkoenig-e64-ws/issues/2#issuecomment-7748823102). The `get_recipes` WebSocket response keeps the raw Sync index. Local recipe numbers come directly from the grinder. Only the local **Selected** badge identifies the selected recipe.
+
+**Writing slots.** The display conversion applies only to reads. The numbering expected by `put-many` is unverified. The integration sends the configured grinder's device ID, the supplied slot value and the recipe, adding the store ID when known. Check the grinder display before relying on a change. A successful cloud response alone cannot confirm local selection.
 
 ### Events
 - **Native Entity:** `event.<device>_grind_event` (`grind_completed`, `gbs_grind`, `gbs_brew_started`, `gbs_shot_reported`)
