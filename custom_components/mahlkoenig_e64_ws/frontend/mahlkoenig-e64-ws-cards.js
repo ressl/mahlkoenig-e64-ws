@@ -661,10 +661,41 @@
         (!meta && /^binary_sensor\.(?:[a-z0-9_]+_)?maro_model_1_cloud_available$/.test(id));
     }
 
-    _renderMaroSync() {
+    _renderLiveStatus() {
       const o = this._data;
       const status = o.maro_sync_status || o.gbs?.maro_sync_status;
       const language = (this._hass?.language || this._hass?.locale?.language)?.split("-")[0];
+      const de = language === "de";
+      const { paths = {}, gbs = {} } = o;
+      const phase = paths.gbs_enabled ? gbs.phase : "disabled";
+      const badge = this.shadowRoot.getElementById("gbs-phase");
+      let label;
+      if (phase === "running") {
+        badge.className = "pill warn";
+        if (gbs.start_source === "grinder") {
+          label = de ? "Start von der Mühle" : "Grinder requested shot";
+        } else if (gbs.start_source === "home_assistant") {
+          label = de ? "In Home Assistant vorbereitet" : "Armed in Home Assistant";
+        } else {
+          label = de ? "GbS-Timer läuft" : "GbS timer running";
+        }
+      } else if (phase === "finishing") {
+        badge.className = "pill blue";
+        label = de ? "Ergebnis zum Abruf bereit" : "Result ready for pickup";
+      } else {
+        badge.className = paths.gbs_connected ? "pill ok" : "pill";
+        label = paths.gbs_connected
+          ? "Grinder Connected"
+          : paths.gbs_server_running
+          ? `Listening on :${paths.gbs_port || 80}`
+          : this._unavailable ? "Grinder unavailable" : "GbS Inactive";
+      }
+      this.shadowRoot.getElementById("phase-label").textContent = label;
+      this.shadowRoot.getElementById("arm-btn").textContent = de ? "Lokal vorbereiten" : "Arm locally";
+      this.shadowRoot.getElementById("arm-help").textContent = de
+        ? "Drücke für Grind-by-Sync den Drehknopf an der E64 WS. „Lokal vorbereiten“ startet den Timer in Home Assistant."
+        : "Press the E64 WS dial to start a synced shot. “Arm locally” starts the timer in Home Assistant.";
+
       const messages = MARO_SYNC_MESSAGES[language] || MARO_SYNC_MESSAGES.en;
       const [hint, help] = Object.hasOwn(messages, status) ? messages[status] : ["–"];
       this.shadowRoot.getElementById("maro-switch").textContent = o.maro_auto_sync ? "ON" : "OFF";
@@ -715,7 +746,7 @@
     async _callService(service) {
       await this._runAction(async (entry_id) => {
         await this._hass.callService(DOMAIN, service, { entry_id });
-        return service === "arm_shot" ? "Shot armed." : "Shot aborted.";
+        return service === "arm_shot" ? "" : "Shot aborted.";
       });
     }
 
@@ -726,7 +757,7 @@
       if (this._displayedEntry === o.entry_id && canSend &&
           (activeId === "mk-time" || activeId === "mk-weight")) {
         this._deferredRender = true;
-        this._renderMaroSync();
+        this._renderLiveStatus();
         return;
       }
       this._deferredRender = false;
@@ -739,29 +770,9 @@
       const disabled = canSend ? "" : "disabled";
       const paths = o?.paths || {};
       const gbs = o?.gbs || {};
-      const phase = paths.gbs_enabled ? (gbs.phase || "idle") : "disabled";
       const maroShot = o?.last_maro_shot;
       const prediction = o.local_wss?.gbs_predicted_um;
       const recent = Array.isArray(gbs.recent_shots) ? gbs.recent_shots.slice(0, 5) : [];
-
-      const phaseCls =
-        phase === "running"
-          ? "warn"
-          : phase === "finishing"
-          ? "blue"
-          : paths.gbs_connected
-          ? "ok"
-          : "";
-      const phaseLabel =
-        phase === "running"
-          ? "Brewing — Ready for Shot Result"
-          : phase === "finishing"
-          ? "Sending to E64 WS…"
-          : paths.gbs_connected
-          ? "Grinder Connected"
-          : paths.gbs_server_running
-          ? `Listening on :${paths.gbs_port || 80}`
-          : this._unavailable ? "Grinder unavailable" : "GbS Inactive";
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -808,6 +819,7 @@
             flex-wrap: wrap;
             font-size: 12px;
           }
+          #arm-help { margin-top: 8px; line-height: 1.4; }
           .status-msg {
             margin-top: 10px;
             font-size: 12px;
@@ -847,7 +859,7 @@
               <div class="title">🔄 ${esc(this._config.title || "Grind-by-Sync (Local M2M)")}</div>
               <div class="sub">${esc(o.device_name || "E64 WS")} · ${esc(gbs.grinder_ip || (canSend ? "Waiting for grinder poll" : "Xenia Bridge"))}</div>
             </div>
-            <span class="pill ${phaseCls}"><span class="dot"></span>${esc(phaseLabel)}</span>
+            <span id="gbs-phase" aria-live="polite"><span class="dot"></span><span id="phase-label"></span></span>
           </div>
 
           ${paths.gbs_server_error ? `<div class="err-box" role="alert">${esc(paths.gbs_server_error)}</div>` : ""}
@@ -861,7 +873,7 @@
               ${prediction != null ? `<div class="hint">Predicted grind ${esc(fmt(prediction, 1, " µm"))}</div>` : ""}
             </div>
             <div class="tile">
-              <div class="k">Last Sent</div>
+              <div class="k">Last Reported</div>
               <div class="v">${esc(fmt(gbs.last_reported_time_s, 1, " s"))}</div>
               <div class="hint">${esc(fmt(gbs.last_reported_weight_g, 1, " g"))} (${esc(gbs.last_reported_source || "–")})</div>
             </div>
@@ -897,10 +909,11 @@
               <input id="mk-weight" type="number" step="0.1" min="0" max="500" required ${disabled} value="${esc(this._weightVal)}" />
             </div>
             <button type="submit" class="btn primary" id="send-btn" ${disabled}>Send to E64 WS</button>
-            <button type="button" class="btn" id="arm-btn" ${disabled}>Arm</button>
+            <button type="button" class="btn" id="arm-btn" aria-describedby="arm-help" ${disabled}></button>
             <button type="button" class="btn danger" id="abort-btn" ${disabled}>Abort</button>
           </form>
 
+          <div id="arm-help" class="sub" ${canSend ? "" : "hidden"}></div>
           <div class="status-msg" role="status">${esc(this._statusMsg)}</div>
 
           ${
@@ -921,7 +934,7 @@
         </ha-card>
       `;
 
-      this._renderMaroSync();
+      this._renderLiveStatus();
       const timeEl = this.shadowRoot.getElementById("mk-time");
       const weightEl = this.shadowRoot.getElementById("mk-weight");
       const form = this.shadowRoot.querySelector("form");
@@ -1098,7 +1111,16 @@
       const slots = Array.isArray(this._data.slots) ? this._data.slots : [];
       const localRecipes = Array.isArray(this._data.local_recipes) ? this._data.local_recipes : [];
       const portafilters = Array.isArray(this._data.portafilters) ? this._data.portafilters : [];
-      const slotMap = new Map(slots.map((s) => [s.cloud_recipe_id, s.slot]));
+      // Only Sync reads are zero-based. Keep local slots and the raw API values intact.
+      const slotMap = new Map();
+      for (const { cloud_recipe_id: id, slot } of slots) {
+        if (id == null || id === "") continue;
+        const index = typeof slot === "string" && /^\d+$/.test(slot) ? Number(slot) : slot;
+        if (!Number.isSafeInteger(index) || index < 0) continue;
+        const key = String(id);
+        if (!slotMap.has(key)) slotMap.set(key, new Set());
+        slotMap.get(key).add(index);
+      }
       const activeLocalCount = localRecipes.filter((r) => r.active).length;
 
       const subParts = [];
@@ -1113,6 +1135,7 @@
           .rec-list { display: flex; flex-direction: column; gap: 8px; }
           .rec {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
             gap: 10px;
@@ -1121,6 +1144,8 @@
             background: var(--mk-surface);
             border: 1px solid var(--mk-border);
           }
+          .rec > :first-child { flex: 1 1 9rem; min-width: 0; }
+          .rec > :last-child { display: flex; flex-wrap: wrap; gap: 4px; }
           .rec.inactive { opacity: 0.55; }
           .rec-name { font-weight: 700; font-size: 13px; }
           .rec-meta { font-size: 11px; color: var(--mk-muted); margin-top: 2px; }
@@ -1186,7 +1211,7 @@
                   ${recipes
                     .slice(0, 12)
                     .map((r) => {
-                      const slot = slotMap.get(r.cloud_recipe_id);
+                      const indices = slotMap.get(String(r.cloud_recipe_id));
                       return `
                         <div class="rec">
                           <div>
@@ -1198,7 +1223,11 @@
                             </div>
                           </div>
                           <div>
-                            ${slot ? `<span class="pill ok">Slot ${esc(slot)}</span>` : `<span class="pill">${esc(r.mode || "Cloud")}</span>`}
+                            ${indices
+                              ? [...indices].sort((a, b) => a - b).map((i) =>
+                                  `<span class="pill ok">Slot ${i + 1} (Sync ${i})</span>`
+                                ).join(" ")
+                              : `<span class="pill">${esc(r.mode || "Cloud")}</span>`}
                           </div>
                         </div>`;
                     })

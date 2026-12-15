@@ -1,9 +1,8 @@
 blueprint:
   name: "Mahlkönig E64 WS – Generic Espresso Machine / Smart Scale Grind-by-Sync"
   description: >
-    Bridges ANY Home Assistant espresso machine or Bluetooth smart scale (e.g. Acaia, Bookoo,
-    Decent, Felicita, La Marzocco, Gaggiuino, ESPHome) directly to the Mahlkönig E64 WS local
-    Grind-by-Sync ('Xenia' M2M) server so the grinder automatically adjusts its burrs — 100 % local.
+    Send the measured shot duration and cup weight from a machine or scale to the local
+    Grind-by-Sync server. After grinding, press the E64 WS dial to start the synced shot.
   domain: automation
   homeassistant:
     min_version: 2024.10.0
@@ -28,7 +27,8 @@ blueprint:
         entity:
           domain: sensor
     only_when_gbs_running:
-      name: Only send when E64 WS rotary knob was pressed
+      name: Only send while the GbS timer is running
+      description: The timer can also be armed in Home Assistant. Use the E64 WS dial for a synced shot.
       default: true
       selector:
         boolean: {}

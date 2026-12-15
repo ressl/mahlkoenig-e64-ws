@@ -1024,7 +1024,7 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         if self.gbs_machine.phase() != "running":
             _LOGGER.debug(
                 "Received maro_model_1_new_shot (%.1fs, %.1fg) while GbS phase is '%s' "
-                "(grinder knob not pressed); storing as latest MARO shot",
+                "(no active GbS timer), storing as latest MARO shot",
                 duration_s,
                 yield_g,
                 self.gbs_machine.phase(),
@@ -1077,8 +1077,8 @@ class MahlkoenigE64WsCoordinator(DataUpdateCoordinator[E64WsCoordinatorData]):
         return record
 
     def arm_gbs_shot(self) -> None:
-        """Manually arm a GbS shot (equivalent to pressing the rotary knob)."""
-        self.gbs_machine.on_start_request(script_id=9)
+        """Start the local timer without simulating a request from the grinder."""
+        self.gbs_machine.on_start_request(script_id=None, source="home_assistant")
         self._sync_gbs_into_data()
         self._start_maro_fast_poll()
 

@@ -16,7 +16,7 @@ force_refresh:
 
 report_shot:
   name: Report shot to Grind-by-Sync
-  description: Send measured extraction duration and yield weight to the local GbS ('Xenia') server so the E64 WS automatically adjusts its burrs.
+  description: Publish measured time and yield for the grinder to read. Start the synced shot with the E64 WS dial. The grinder decides whether to adjust.
   fields:
     entry_id:
       name: Config entry ID
@@ -24,7 +24,7 @@ report_shot:
         text:
     duration_s:
       name: Shot duration (s)
-      description: Measured extraction time in seconds (E64 WS adjusts for shots > 10 s and <= 80 s).
+      description: Measured extraction time in seconds. The GbS time window is over 10 s and up to 80 s.
       required: true
       example: 28.5
       selector:
@@ -67,8 +67,8 @@ abort_shot:
         text:
 
 arm_shot:
-  name: Arm Grind-by-Sync shot
-  description: Manually enter ACTIVE SERVING state (equivalent to pressing the grinder rotary knob).
+  name: Arm Grind-by-Sync locally
+  description: Start the timer on the emulated Xenia server in Home Assistant. For a synced shot, press the rotary dial on the E64 WS.
   fields:
     entry_id:
       name: Config entry ID
@@ -259,7 +259,8 @@ assign_recipe_slot:
       selector:
         text:
     slot:
-      name: Grinder slot
+      name: Cloud assignment value
+      description: Sent unchanged to Sync. The mapping to the grinder display for writes is unverified.
       required: true
       example: 1
       selector:

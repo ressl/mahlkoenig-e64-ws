@@ -9,8 +9,8 @@ when 'Connectivity -> Machine To Machine -> Enable Xenia' is pointed at Home Ass
 
 When a shot is reported (manually, via service, or automatically from MARO Model 1's
 `maro_model_1_new_shot` event), the emulated machine transitions to `ACTIVE FINISHING`
-(MA_STATUS=4) with the measured extraction time & weight, causing the E64 WS to run
-its native Grind-by-Sync algorithm and motor-adjust its burrs for the next shot.
+(MA_STATUS=4) with the measured extraction time and weight. The grinder decides
+whether to use the result. Arming the local timer does not press the grinder dial.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import logging
 import math
 import socket
 import time
-from typing import Any
+from typing import Any, Literal
 
 from aiohttp import web
 from homeassistant.util import dt as dt_util
@@ -121,7 +121,7 @@ class GbsStateMachine:
         # Dynamic shot lifecycle state
         self._phase: str = "idle"  # idle | running | finishing
         self._phase_started_mono: float = 0.0
-        self._shot_requested_by_grinder: bool = False
+        self._start_source: Literal["grinder", "home_assistant"] | None = None
         self._final_time_ms: int = 0
         self._final_weight_g: float = 0.0
         self._final_aborted: bool = False
@@ -153,7 +153,6 @@ class GbsStateMachine:
                 )
         elif self._phase == "finishing" and (now - self._phase_started_mono) >= self.finishing_hold_s:
             self._phase = "idle"
-            self._shot_requested_by_grinder = False
 
     def _enter_finishing(
         self,
@@ -165,6 +164,7 @@ class GbsStateMachine:
         source: str,
     ) -> GbsShotRecord:
         self._phase = "finishing"
+        self._start_source = None
         self._phase_started_mono = now
         self._final_time_ms = max(0, int(duration_ms))
         self._final_weight_g = max(0.0, round(float(weight_g), 1))
@@ -309,13 +309,14 @@ class GbsStateMachine:
         self,
         script_id: int | None = 9,
         *,
+        source: Literal["grinder", "home_assistant"] = "grinder",
         now: float | None = None,
     ) -> None:
-        """Handle POST /api/v2/scripts/execute (knob press on grinder) or manual arm."""
+        """Start serving and distinguish a grinder request from a local timer."""
         t = time.monotonic() if now is None else now
         self._phase = "running"
         self._phase_started_mono = t
-        self._shot_requested_by_grinder = True
+        self._start_source = source
         self._last_script_id = script_id
 
     def report_shot(
@@ -327,7 +328,7 @@ class GbsStateMachine:
         source: str = "manual",
         now: float | None = None,
     ) -> GbsShotRecord:
-        """Report a completed shot to the E64 WS so it adjusts its burrs on the next poll."""
+        """Make the result available for the grinder's next poll."""
         t = time.monotonic() if now is None else now
         self._advance(t)
         duration_ms = max(0, min(600_000, int(round(float(duration_s) * 1000))))
@@ -383,6 +384,7 @@ class GbsStateMachine:
         return {
             "connected": self.is_connected(t),
             "phase": phase,
+            "start_source": self._start_source,
             "shot_running": phase == "running",
             "elapsed_s": elapsed_s,
             "machine_ready": self.is_ready_for_grind(t),

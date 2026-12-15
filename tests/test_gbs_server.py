@@ -69,6 +69,23 @@ def test_gbs_state_machine_full_lifecycle() -> None:
     assert sm.phase(t0 + 37.0) == "idle"
 
 
+def test_gbs_start_source_tracks_only_the_current_running_shot() -> None:
+    """A local arm opens the same timer but is no evidence of a request from the grinder."""
+    sm = GbsStateMachine(finishing_hold_s=5.0, shot_window_s=60)
+    assert sm.snapshot(0)["start_source"] is None
+    sm.on_start_request(script_id=None, source="home_assistant", now=1)
+    assert sm.snapshot(2)["start_source"] == "home_assistant"
+    assert sm.mako_payload(2)["MA_STATUS"] == int(MachineStatus.ACTIVE_SERVING)
+    sm.on_start_request(script_id=9, now=3)
+    assert sm.snapshot(4)["start_source"] == "grinder"
+    assert sm.snapshot(4)["elapsed_s"] == 1
+    sm.report_shot(duration_s=22, weight_g=24, now=25)
+    assert sm.snapshot(26)["start_source"] is None
+    assert sm.snapshot(31)["start_source"] is None
+    sm.on_start_request(script_id=None, source="home_assistant", now=32)
+    assert sm.snapshot(92)["start_source"] is None
+
+
 def test_gbs_abort_timeout_and_range_checks() -> None:
     """Verify user abort, shot_window timeout, out-of-range detection, and grind gates."""
     sm = GbsStateMachine(finishing_hold_s=5.0, shot_window_s=60)
@@ -140,6 +157,7 @@ async def test_gbs_http_server_routes_and_security_guards(socket_enabled: None) 
         resp_exec = await client.post(GBS_PATH_SCRIPTS_EXECUTE, json={"ID": 9})
         assert resp_exec.status == 200
         assert sm.phase() == "running"
+        assert sm.snapshot()["start_source"] == "grinder"
 
         # GET /api/v2/mako reports ACTIVE_SERVING
         resp_mako = await client.get(GBS_PATH_MAKO)

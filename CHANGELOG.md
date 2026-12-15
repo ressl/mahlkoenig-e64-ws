@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show the first cloud recipe assignment as **Slot 1 (Sync 0)**. Keep local recipe numbers and cloud write values unchanged.
+- Distinguish a grinder start from **Arm locally** on the Grind-by-Sync card and in the phase sensor's `start_source` attribute. Thanks to [Tobias712 for the hardware observations](https://github.com/ressl/mahlkoenig-e64-ws/issues/2#issuecomment-7748823102).
+
 ## [v1.2.7](https://github.com/ressl/mahlkoenig-e64-ws/releases/tag/v1.2.7) · 2026-12-14
 
 - Keep the original shot timer when MARO reports an unknown status on firmware 2.2 or 2.2.1.

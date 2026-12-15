@@ -269,7 +269,7 @@ views:
               - entity: select.mahlkonig_e64_ws_selected_cloud_recipe
                 name: Ausgewähltes Cloud-Rezept
               - entity: button.mahlkonig_e64_ws_gbs_arm_shot
-                name: GbS Bezug scharfschalten
+                name: GbS lokal vorbereiten
               - entity: button.mahlkonig_e64_ws_gbs_abort_shot
                 name: GbS Bezug abbrechen
               - entity: button.mahlkonig_e64_ws_reboot_grinder
